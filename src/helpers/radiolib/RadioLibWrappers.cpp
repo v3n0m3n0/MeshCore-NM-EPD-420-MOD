@@ -152,7 +152,9 @@ void RadioLibWrapper::startRecv() {
     state = (state & STATE_INT_READY) | STATE_RX;
     RADIO_STATE_EXIT();
   } else {
+#ifdef NM_EPD_420_BW
     n_spi_errors++;
+#endif
     MESH_DEBUG_PRINTLN("RadioLibWrapper: error: startReceive(%d)", err);
   }
 }
@@ -187,11 +189,13 @@ int RadioLibWrapper::recvRaw(uint8_t* bytes, int sz) {
         MESH_DEBUG_PRINTLN("RadioLibWrapper: error: readData(%d)", err);
         len = 0;
         n_recv_errors++;
+#ifdef NM_EPD_420_BW
         if (err == RADIOLIB_ERR_CRC_MISMATCH || err == RADIOLIB_ERR_LORA_HEADER_DAMAGED) {
           n_crc_errors++;
         } else {
           n_spi_errors++;
         }
+#endif
       } else {
       //  Serial.print("  readData() -> "); Serial.println(len);
         n_recv++;
@@ -218,7 +222,9 @@ int RadioLibWrapper::recvRaw(uint8_t* bytes, int sz) {
       state = (state & STATE_INT_READY) | STATE_RX;
       RADIO_STATE_EXIT();
     } else {
+#ifdef NM_EPD_420_BW
       n_spi_errors++;
+#endif
       MESH_DEBUG_PRINTLN("RadioLibWrapper: error: startReceive(%d)", err);
     }
   }
@@ -238,7 +244,9 @@ bool RadioLibWrapper::startSendRaw(const uint8_t* bytes, int len) {
   if (err == RADIOLIB_ERR_NONE) {
     return true;
   }
+#ifdef NM_EPD_420_BW
   n_spi_errors++;
+#endif
   MESH_DEBUG_PRINTLN("RadioLibWrapper: error: startTransmit(%d)", err);
   idle();   // trigger another startRecv()
   _board->onAfterTransmit();
@@ -290,7 +298,9 @@ bool RadioLibWrapper::isChannelActive() {
       return true;
     }
     if (result != RADIOLIB_CHANNEL_FREE && result != RADIOLIB_ERR_NONE) {
+#ifdef NM_EPD_420_BW
       n_spi_errors++;
+#endif
       MESH_DEBUG_PRINTLN("RadioLibWrapper: error: scanChannel(%d)", (int)result);
     }
   }
