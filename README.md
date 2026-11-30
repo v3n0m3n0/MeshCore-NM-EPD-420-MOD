@@ -16,7 +16,7 @@ Multi-role [MeshCore](https://github.com/meshcore-dev/MeshCore) firmware modific
 
 Key improvements introduced in **`v1.18.0-mod-rev0.4`**:
 
-- **Upstream `dev` (`779d916`) + 5 PRs (`#3999`, `#3952`, `#3848`, `#3990`, `#3916`):** Synced with upstream MeshCore `dev`, adding `CompanionNodePrefs`, `adc.multiplier` CLI calibration, customizable `ble.name`, `mDNS` support, `* sec patch` CLI improvements, and `Packet::writeTo()` fixes.
+- **Upstream `dev` (`779d916`) + 5 PRs (`#3999`, `#3952`, `#3848`, `#3990`, `#3916`):** Synced with upstream MeshCore `dev` (`CompanionNodePrefs`, `adc.multiplier` CLI calibration, customizable `ble.name`, `mDNS`, `* sec patch`), plus targeted PR fixes: `RadioLibWrapper::recvRaw()` RX state mask (`#3999`), `Packet::readFrom()` bounds checks + `test_packet` (`#3952`), CLI/config buffer safety (`#3848`), fractional TX duty-cycle budget carry (`#3990`), and `millis()` rollover-safe `auto_off` (`#3916`).
 - **`companion-new` & `server` UI Integration:** Migrated Companion Radio E-Paper UI hooks (`RF HEALTH`, `Unread`, `DISCOVERY`, `SHUTDOWN`, `Enter` microSD retry, double-click full refresh) to `companion-new` and `server` UI with a minimal upstream diff footprint.
 - **Preserved `-MOD` Hardware Foundation:** Retains Core 0 async E-Paper rendering, 256-frame Octal PSRAM queue, `portMUX_TYPE` RadioLib ISR spinlocks, `SX126X_POWER_EN` deep-sleep isolation, WFI idle sleep, USB CDC ZLP guard, and FAT32 microSD Libpcap logging.
 
@@ -24,11 +24,11 @@ Key improvements introduced in **`v1.18.0-mod-rev0.4`**:
 
 ## Available Firmware Roles
 
-All 5 roles share the unified board hardware abstraction (`NMEPD420Board`, `NMEPD420Display`, `NMEPD420EnvironmentSensorManager`, `NMEPD420SDLogger`, `NMEPD420RfHealthUI`, `CommonRadioPrefs`):
+All 5 roles share the board hardware abstraction (`NMEPD420Board`, `NMEPD420EnvironmentSensorManager`, `NMEPD420SDLogger`, `CommonRadioPrefs`), with the 4 display-enabled roles also sharing `NMEPD420Display` and `NMEPD420RfHealthUI`:
 
 | Role | Unified Binary (`0x0`) | Size | Interfaces | Key Features |
 | --- | --- | :---: | --- | --- |
-| **Companion Radio BLE** | [`MeshCore-NM-EPD-420-BW-companion_radio_ble-v1.18.0-mod-rev0.4.bin`](release/MeshCore-NM-EPD-420-BW-companion_radio_ble-v1.18.0-mod-rev0.4.bin)<br>*(alias: [`MeshCore-NM-EPD-420-BW-v1.18.0-mod-rev0.4.bin`](release/MeshCore-NM-EPD-420-BW-v1.18.0-mod-rev0.4.bin))* | ~2.02 MB | BLE, WiFi, USB Serial | Mobile app connectivity, `ble.name`, `mDNS`, `CMD_RUN_CLI_COMMAND`, `RF HEALTH` E-Paper telemetry, optional FAT32 microSD Libpcap (`DLT_USER0=147`) RX logger, `HomePage::DISCOVERY`, Core 0 Async E-Paper, 256-msg Octal PSRAM queue, AHT20 + LiPo ADC (`adc.multiplier`), 5s `USER` bond wipe |
+| **Companion Radio BLE** | [`MeshCore-NM-EPD-420-BW-companion_radio_ble-v1.18.0-mod-rev0.4.bin`](release/MeshCore-NM-EPD-420-BW-companion_radio_ble-v1.18.0-mod-rev0.4.bin)<br>*(alias: [`MeshCore-NM-EPD-420-BW-v1.18.0-mod-rev0.4.bin`](release/MeshCore-NM-EPD-420-BW-v1.18.0-mod-rev0.4.bin))* | ~2.02 MB | BLE, WiFi, USB Serial | Mobile app connectivity, `ble.name`, `mDNS`, `CMD_RUN_CLI_COMMAND`, `RF HEALTH` E-Paper telemetry, optional FAT32 microSD Libpcap (`DLT_USER0=147`) RX logger, `HomePage::DISCOVERY`, Core 0 Async E-Paper, 256-msg Octal PSRAM queue, AHT20 + LiPo ADC (`adc.multiplier`) |
 | **Companion Radio USB** | [`MeshCore-NM-EPD-420-BW-companion_radio_usb-v1.18.0-mod-rev0.4.bin`](release/MeshCore-NM-EPD-420-BW-companion_radio_usb-v1.18.0-mod-rev0.4.bin) | ~1.48 MB | USB CDC Serial | Desktop / Web client companion (`app.meshcore.nz` / Python / NodeJS), `RF HEALTH` E-Paper page, optional microSD Libpcap RX logger, Core 0 Async E-Paper, 256-msg PSRAM queue, AHT20 + LiPo ADC (`adc.multiplier`) |
 | **Repeater** | [`MeshCore-NM-EPD-420-BW-repeater-v1.18.0-mod-rev0.4.bin`](release/MeshCore-NM-EPD-420-BW-repeater-v1.18.0-mod-rev0.4.bin) | ~1.61 MB | LoRa, USB CDC CLI | Autonomous mesh relay (`MAX_NEIGHBOURS=50`), status + `RF HEALTH` E-Paper page, optional microSD Libpcap logger + `sd *` CLI, thread-safe RadioLib ISR state, 160 MHz + WFI idle sleep, USB CDC ZLP guard, TCXO SX1262 (+22 dBm) |
 | **Room Server** | [`MeshCore-NM-EPD-420-BW-room_server-v1.18.0-mod-rev0.4.bin`](release/MeshCore-NM-EPD-420-BW-room_server-v1.18.0-mod-rev0.4.bin) | ~1.61 MB | LoRa, USB CDC CLI | Micro-BBS channel/noticeboard server, status + `RF HEALTH` E-Paper page, optional microSD Libpcap logger + `sd *` CLI, thread-safe RadioLib ISR state, 160 MHz + WFI idle sleep, USB CDC ZLP guard, TCXO SX1262 (+22 dBm) |
@@ -94,11 +94,16 @@ python -m esptool --port COM15 --baud 921600 --chip esp32s3 --after watchdog-res
 
 ## Controls, CLI & Regional Radio Configuration
 
-### Physical Buttons (Companion / Repeater / Room Server)
+### Physical Buttons
 
-- **`BOOT` (`IO0`):** Single-click cycles carousel pages / unread messages (`KEY_NEXT`). During the first 8s on the Splash screen, long-press enters CLI Rescue mode.
-- **`USER` (`IO45`):** Single-click steps backward (`KEY_PREV`) / dismisses previews. Long-press triggers action/enter (`KEY_ENTER`, e.g., triggers immediate sensor read on `RADIO`, retries FAT32 microSD mount on `RF HEALTH`, sends Advert on `ADVERT`, triggers scan on `DISCOVERY`). Hold `USER` for **5 seconds during boot** (Companion BLE) to wipe BLE pairing bonds and reset config.
-- **Double-Click (`BOOT` or `USER` on Companion UI):** Forces a full E-Paper clear/refresh cycle (`Screen Refresh`) and immediately refreshes sensor telemetry.
+- **Companion Radio (`BLE` / `USB`):**
+  - **`BOOT` (`IO0`):** Single-click cycles carousel pages / unread messages (`KEY_NEXT`). Long-press during the first 8s after boot enters CLI Rescue mode.
+  - **`USER` (`IO45`):** Single-click steps backward (`KEY_PREV`) / dismisses previews. Long-press triggers action/enter (`KEY_ENTER`, e.g., retries FAT32 microSD mount on `RF HEALTH`, sends Advert on `ADVERT`, triggers scan on `DISCOVERY`).
+  - **Double-Click (`BOOT` or `USER`):** Forces a full E-Paper clear/refresh cycle (`Screen Refresh`) and refreshes sensor telemetry.
+- **Repeater & Room Server:**
+  - **Single-Click (`BOOT` or `USER`):** Toggles between Status and `RF HEALTH` pages (or wakes the display).
+  - **Double-Click (`BOOT` or `USER`):** Forces a full E-Paper refresh cycle.
+  - **Long-Press (`USER`):** Initiates power-off (`Powering Off`).
 
 ### microSD RF Logger CLI (`Repeater` & `Room Server`)
 
@@ -128,13 +133,13 @@ set af 9
 
 ## Building From Source (PlatformIO)
 
-### Build All 5 Roles + Verify Anonymization & Checksums
+### Build All 5 Roles & Generate Checksums
 
 ```powershell
 .\build_and_release.ps1 -Version v1.18.0-mod-rev0.4 -Clean
 ```
 
-`build_and_release.ps1` compiles all 5 targets, generates unified `0x0` images (`mergebin`), enforces a zero host-path-leak scan across every generated `.bin` (protected via `-fmacro-prefix-map` / `-ffile-prefix-map` in [`variants/nm_epd_420_bw/platformio.ini`](variants/nm_epd_420_bw/platformio.ini)), and writes `release/SHA256SUMS.txt`.
+`build_and_release.ps1` compiles all 5 targets from [`variants/nm_epd_420_bw/platformio.ini`](variants/nm_epd_420_bw/platformio.ini), generates unified `0x0` images (`mergebin`), and writes `release/SHA256SUMS.txt`.
 
 ### Build a Single Role
 
@@ -179,7 +184,7 @@ pio test -e native -e native_kiss_modem -vv
 
 ## Development Roadmap (`RockBase NM-EPD-420 MOD`)
 
-Planned improvements for upcoming releases (`rev0.4+` and future upstream syncs):
+Planned improvements for upcoming releases (`rev0.5+` and future upstream syncs):
 
 * **Hardware Audio Notification Synthesizer (`ES8311` + `NS4150B`):** Activate hardware-gated I2S chime/tone feedback via `CODEC_EN` (`IO44`) and `PA_CTRL` (`IO41`) for incoming messages and alerts while retaining zero quiescent drain in standby.
 * **Filesystem Migration (`SPIFFS` -> `LittleFS`):** Migrate ESP32 internal flash storage from `SPIFFS` to `LittleFS` for better wear leveling, faster contact/channel serialization, and power-loss resilience.

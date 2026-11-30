@@ -21,7 +21,7 @@ Release **v1.18.0-mod-rev0.4** aligns **RockBase NM-EPD-420 MOD** with upstream 
 
 ### Key Changes
 
-* **Upstream `dev` (`779d916`) + 5 Selected PRs:** Merged upstream `dev` and cherry-picked/applied PRs `#3999`, `#3952` (`Packet::writeTo()` / `test_packet`), `#3848` (`mDNS` support), `#3990` (`ble.name` customization), and `#3916` (`* sec patch` CLI / security patch).
+* **Upstream `dev` (`779d916`) + 5 Selected PRs:** Merged upstream `dev` (`CompanionNodePrefs`, `adc.multiplier`, `ble.name`, `mDNS`, `* sec patch`) and applied PRs `#3999` (`RadioLibWrapper::recvRaw()` RX state mask), `#3952` (`Packet::readFrom()` bounds validation + `test_packet`), `#3848` (CLI/config buffer safety), `#3990` (fractional TX duty-cycle budget carry), and `#3916` (`millis()` rollover-safe `auto_off`).
 * **Unified `companion-new` & `server` UI Integration:** Migrated Companion Radio UI hooks (`HomeScreen`, `RF HEALTH`, `Unread` pagination, `DISCOVERY`, `SHUTDOWN`, `BOOT`/`USER` double-click full refresh, `Enter` microSD retry) into `src/helpers/ui/companion-new/UITask.cpp` and `src/helpers/ui/server/UITask.cpp` with minimal upstream diff footprint.
 * **Preferences & CLI Alignment (`CompanionNodePrefs`, `CommonCLI`):** Integrated `adc.multiplier` (`get/set adc.multiplier`), `ble.name` (`get/set ble.name`), `ui.auto.off`, and `mDNS` while retaining `NMEPD420Board` non-blocking ADC calibration, `isExternalPowered()` charging indicator, and `sd *` microSD CLI commands on Repeater/Room Server.
 * **RadioLib & HAL Adaptation:** Kept `portMUX_TYPE` ISR critical sections in `RadioLibWrappers`, `CustomSX1262Wrapper::setParams()` safe RX transitions, `n_crc_errors`/`n_spi_errors` gated cleanly under `NM_EPD_420_BW`, and `NMEPD420Board`/`NMEPD420Display` power/sleep sequencing.
