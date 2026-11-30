@@ -16,10 +16,13 @@
 
 #include <helpers/ui/DisplayDriver.h>
 
+#ifndef EINK_MAX_PARTIAL_REFRESH
+#define EINK_MAX_PARTIAL_REFRESH 30
+#endif
+
 class NMEPD420Display : public DisplayDriver {
   static constexpr int X_OFFSET = 0;
   static constexpr int Y_OFFSET = 0;
-  static constexpr uint8_t PARTIAL_REFRESH_LIMIT = 30;
   static constexpr int LOGICAL_WIDTH = 200;
   static constexpr int LOGICAL_HEIGHT = 150;
 
@@ -29,7 +32,8 @@ class NMEPD420Display : public DisplayDriver {
   uint16_t _curr_color;
   CRC32 display_crc;
   uint32_t last_display_crc_value = 0;
-  uint8_t partial_refresh_count = 0;
+  int _max_partial_refresh = EINK_MAX_PARTIAL_REFRESH;
+  int partial_refresh_count = 0;
 
   int _font_ascender = 12;
   int _line_height = 11;
@@ -52,8 +56,11 @@ public:
   bool isOn() override { return _isOn; }
   bool isEink() override { return true; }
   bool isBusy() override { return _is_refreshing; }
+  void setBusyHook(void (*hook)()) override { (void)hook; }
   void turnOn() override;
+  void turnOn(int max_partial) override;
   void turnOff() override;
+  void turnOff(bool blank) override;
   void clear() override;
   void startFrame(ColorVal bkg = UIColor::window_bkg) override;
   void setTextSize(int sz) override;

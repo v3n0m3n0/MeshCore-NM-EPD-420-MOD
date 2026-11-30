@@ -255,7 +255,7 @@ void NMEPD420EnvironmentSensorManager::loop() {
 }
 
 bool NMEPD420EnvironmentSensorManager::querySensors(uint8_t requester_permissions, CayenneLPP& telemetry) {
-  if (requester_permissions & TELEM_PERM_LOCATION && gps_active) {
+  if ((requester_permissions & TELEM_PERM_LOCATION) && getLocationProvider() && getLocationProvider()->isGpsOn()) {
     telemetry.addGPS(TELEM_CHANNEL_SELF, node_lat, node_lon, node_altitude);
   }
 

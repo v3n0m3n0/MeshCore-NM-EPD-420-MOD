@@ -38,6 +38,7 @@ public:
   bool isUsbHostActive();
   bool hasUsbPowerDetect() const override { return true; }
   bool isUsbPowered() override { return isUsbHostActive(); }
+  bool isExternalPowered() override { return isUsbHostActive(); }
   bool setAdcMultiplier(float multiplier) override;
   float getAdcMultiplier() const override { return _adc_multiplier; }
   uint16_t getBattMilliVolts() override;

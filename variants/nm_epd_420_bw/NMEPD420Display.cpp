@@ -88,9 +88,26 @@ void NMEPD420Display::turnOn() {
   _isOn = true;
 }
 
+void NMEPD420Display::turnOn(int max_partial) {
+  _max_partial_refresh = (max_partial > 0) ? max_partial : EINK_MAX_PARTIAL_REFRESH;
+  turnOn();
+}
+
 void NMEPD420Display::turnOff() {
+  turnOff(false);
+}
+
+void NMEPD420Display::turnOff(bool blank) {
   if (_isOn) {
     waitWhileBusy();
+    if (blank) {
+      display.setFullWindow();
+      display.fillScreen(GxEPD_WHITE);
+      display.display(false);
+      display.setPartialWindow(0, 0, display.width(), display.height());
+      last_display_crc_value = 0;
+      partial_refresh_count = 0;
+    }
     display.powerOff();
     _isOn = false;
   }
@@ -326,7 +343,7 @@ void NMEPD420Display::endFrame() {
   uint32_t crc = display_crc.finalize();
   if (crc == last_display_crc_value) return;
 
-  if (partial_refresh_count >= PARTIAL_REFRESH_LIMIT) {
+  if (partial_refresh_count >= _max_partial_refresh) {
     _refresh_full = true;
     partial_refresh_count = 0;
   } else {
@@ -352,7 +369,7 @@ void NMEPD420Display::endFrame() {
 }
 
 void NMEPD420Display::forceFullRefresh() {
-  partial_refresh_count = PARTIAL_REFRESH_LIMIT;
+  partial_refresh_count = _max_partial_refresh;
   last_display_crc_value = 0;
 }
 
