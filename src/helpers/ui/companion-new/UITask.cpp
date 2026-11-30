@@ -1,11 +1,9 @@
 #include "UITask.h"
 #include <helpers/TxtDataHelpers.h>
-#include "../MyMesh.h"
 #include "target.h"
-#if defined(NM_EPD_420_BW)
-  #include <NMEPD420RfHealthUI.h>
-#endif
-#if defined(ENABLE_WIFI_INTERFACE) || defined(WIFI_SSID)
+#include <time.h>
+#include <RTClib.h>
+#ifdef ENABLE_WIFI_INTERFACE
   #include <WiFi.h>
 #endif
 
@@ -22,43 +20,33 @@
 
 #define LONG_PRESS_MILLIS   1200
 
+// Used both for recent adverts and discovered nodes
 #ifndef UI_RECENT_LIST_SIZE
   #define UI_RECENT_LIST_SIZE 4
 #endif
 
-#if UI_HAS_JOYSTICK
+#if UI_HAS_JOYSTICK || UI_HAS_ROTARY_INPUT
   #define PRESS_LABEL "press Enter"
 #else
   #define PRESS_LABEL "long press"
 #endif
 
-#include "icons.h"
+// Copied from simple_repeater
+#define CTL_TYPE_NODE_DISCOVER_REQ      0x80
+#define CTL_TYPE_NODE_DISCOVER_RESP     0x90
 
-#if defined(NM_EPD_420_BW)
-// Vertically center a content block [top..bottom] (logical units) in the zone between
-// zone_top and the bottom of the canvas. Page content was laid out for 128x64 OLED;
-// on the native 200x150 canvas it would otherwise hug the top edge.
-static inline int nmCenterDy(const DisplayDriver& d, int top, int bottom, int zone_top) {
-  int dy = ((zone_top + d.height()) - (top + bottom)) / 2;
-  return dy > 0 ? dy : 0;
-}
-#define NM_DY(top, bottom)       nmCenterDy(display, (top), (bottom), 18)  // below page dots
-#define NM_DY_FULL(top, bottom)  nmCenterDy(display, (top), (bottom), 0)   // whole screen
-#else
-#define NM_DY(top, bottom)       0
-#define NM_DY_FULL(top, bottom)  0
-#endif
+#include "icons.h"
 
 class SplashScreen : public UIScreen {
   UITask* _task;
   unsigned long dismiss_after;
   char _version_info[12];
+  const char* _build_date;
 
 public:
-  SplashScreen(UITask* task) : _task(task) {
+  SplashScreen(UITask* task, const char* ver, const char* build_date) : _task(task) {
     // strip off dash and commit hash by changing dash to null terminator
     // e.g: v1.2.3-abcdef -> v1.2.3
-    const char *ver = FIRMWARE_VERSION;
     const char *dash = strchr(ver, '-');
 
     int len = dash ? dash - ver : strlen(ver);
@@ -66,32 +54,33 @@ public:
     memcpy(_version_info, ver, len);
     _version_info[len] = 0;
 
+    _build_date = build_date;
+
     dismiss_after = millis() + BOOT_SCREEN_MILLIS;
   }
 
   int render(DisplayDriver& display) override {
-    const int dy = NM_DY_FULL(3, 59);
     // meshcore logo
     display.setColor(UIColor::corp_blue);
     int logoWidth = 128;
-    display.drawXbm((display.width() - logoWidth) / 2, 3 + dy, meshcore_logo, logoWidth, 13);
+    display.drawXbm((display.width() - logoWidth) / 2, 3, meshcore_logo, logoWidth, 13);
 
     // meshcore website
     const char* website = "https://meshcore.io";
     display.setColor(UIColor::primary_txt);
     display.setTextSize(1);
     uint16_t websiteWidth = display.getTextWidth(website);
-    display.setCursor((display.width() - websiteWidth) / 2, 22 + dy);
+    display.setCursor((display.width() - websiteWidth) / 2, 22);
     display.print(website);
 
     // version info
     display.setColor(UIColor::primary_txt);
     display.setTextSize(1);
-    display.drawTextCentered(display.width()/2, 35 + dy, _version_info);
+    display.drawTextCentered(display.width()/2, 35, _version_info);
 
     display.setColor(UIColor::secondary_txt);
     display.setTextSize(1);
-    display.drawTextCentered(display.width()/2, 48 + dy, FIRMWARE_BUILD_DATE);
+    display.drawTextCentered(display.width()/2, 48, _build_date);
 
     return 1000;
   }
@@ -103,15 +92,43 @@ public:
   }
 };
 
+#if ENV_INCLUDE_GPS == 1
+// exact period with the largest unit that divides it: "30s", "5m", "2h"
+static void formatGpsPeriod(char* buf, size_t size, uint32_t seconds) {
+  if (seconds % 3600 == 0) {
+    snprintf(buf, size, "%luh", (unsigned long)(seconds / 3600));
+  } else if (seconds % 60 == 0) {
+    snprintf(buf, size, "%lum", (unsigned long)(seconds / 60));
+  } else {
+    snprintf(buf, size, "%lus", (unsigned long)seconds);
+  }
+}
+
+// age of the last fix, rounded down to a single unit: "45s", "12m", "3h"
+static void formatFixAge(char* buf, size_t size, uint32_t seconds) {
+  if (seconds < 60) {
+    snprintf(buf, size, "%lus", (unsigned long)seconds);
+  } else if (seconds < 3600) {
+    snprintf(buf, size, "%lum", (unsigned long)(seconds / 60));
+  } else {
+    snprintf(buf, size, "%luh", (unsigned long)(seconds / 3600));
+  }
+}
+#endif
+
+struct AdvertPath {
+  char    name[32];
+  uint32_t recv_timestamp;
+};
+
 class HomeScreen : public UIScreen {
   enum HomePage {
     FIRST,
     RECENT,
     RADIO,
-#if defined(NM_EPD_420_BW)
-    RF_HEALTH,
-#endif
+#ifdef BLE_PIN_CODE
     BLUETOOTH,
+#endif
     ADVERT,
 #if ENV_INCLUDE_GPS == 1
     GPS,
@@ -134,21 +151,17 @@ class HomeScreen : public UIScreen {
   NodePrefs* _node_prefs;
   uint8_t _page;
   bool _shutdown_init;
+  int recent_next_idx;
   AdvertPath recent[UI_RECENT_LIST_SIZE];
 #if UI_DISCOVER_SCREEN
   DiscoveredNode discovered[DISCOVERED_NODES_TABLE_SIZE]; // not circular, latest discovered nodes are not kept
   uint32_t disc_node_req_tag = 0;
   uint32_t disc_nodes_count = 0;
   uint32_t discovery_req_time = 0;
-  bool discovery_disp_names = true; // by default display names if available (removes SNR_O)
 #endif
-
 
   void renderBatteryIndicator(DisplayDriver& display, uint16_t batteryMilliVolts) {
     // Convert millivolts to percentage
-#if defined(NM_EPD_420_BW)
-    int batteryPercentage = NMEPD420Board::estimateLipoPercentage(batteryMilliVolts);
-#else
 #ifndef BATT_MIN_MILLIVOLTS
   #define BATT_MIN_MILLIVOLTS 3000
 #endif
@@ -160,7 +173,6 @@ class HomeScreen : public UIScreen {
     int batteryPercentage = ((batteryMilliVolts - minMilliVolts) * 100) / (maxMilliVolts - minMilliVolts);
     if (batteryPercentage < 0) batteryPercentage = 0; // Clamp to 0%
     if (batteryPercentage > 100) batteryPercentage = 100; // Clamp to 100%
-#endif
 
     // battery icon
     int iconWidth = 24;
@@ -168,15 +180,6 @@ class HomeScreen : public UIScreen {
     int iconX = display.width() - iconWidth - 5; // Position the icon near the top-right corner
     int iconY = 0;
     display.setColor(UIColor::title_txt);
-
-#if defined(NM_EPD_420_BW)
-    // Draw numeric percentage in front of battery icon
-    char pctStr[8];
-    snprintf(pctStr, sizeof(pctStr), "%d%%", batteryPercentage);
-    int textW = display.getTextWidth(pctStr);
-    display.setCursor(iconX - textW - 3, iconY + 2);
-    display.print(pctStr);
-#endif
 
     // battery outline
     display.drawRect(iconX, iconY, iconWidth, iconHeight);
@@ -188,11 +191,36 @@ class HomeScreen : public UIScreen {
     int fillWidth = (batteryPercentage * (iconWidth - 4)) / 100;
     display.fillRect(iconX + 2, iconY + 2, fillWidth, iconHeight - 4);
 
-    // show muted icon if buzzer is muted
+    // while charging, show a bolt (or a plug once full) just left of the battery,
+    // keeping the fill bar itself clean and uninterrupted
+    bool charging = board.isExternalPowered();
+    if (charging) {
+      // There's no charge-complete signal on most boards, so "full" is a high
+      // voltage band rather than an exact 100% (a real pack rarely reads 4.2V).
+      const int BATT_FULL_PCT = 95;
+      const uint8_t* symbol = (batteryPercentage >= BATT_FULL_PCT) ? plug_icon : charging_icon;
+      display.setColor(UIColor::title_txt);
+      display.drawXbm(iconX - 9, iconY + 1, symbol, 8, 8);
+    }
+
+    // show muted icon if buzzer is muted (shifted further left when the charging
+    // icon already occupies the slot immediately left of the battery)
 #ifdef PIN_BUZZER
     if (_task->isBuzzerQuiet()) {
       display.setColor(UIColor::warning_txt);
-      display.drawXbm(iconX - 9, iconY + 1, muted_icon, 8, 8);
+      display.drawXbm(iconX - (charging ? 18 : 9), iconY + 1, muted_icon, 8, 8);
+    }
+#endif
+
+#if UI_HAS_JOYSTICK
+    // show lock icon left of the other icons when buttons are locked
+    if (_task->isLocked()) {
+      int x = iconX - (charging ? 18 : 9);
+  #ifdef PIN_BUZZER
+      if (_task->isBuzzerQuiet()) x -= 9;
+  #endif
+      display.setColor(UIColor::title_txt);
+      display.drawXbm(x, iconY + 1, lock_icon, 8, 8);
     }
 #endif
   }
@@ -201,50 +229,9 @@ class HomeScreen : public UIScreen {
   int sensors_nb = 0;
   bool sensors_scroll = false;
   int sensors_scroll_offset = 0;
-  uint32_t next_sensors_refresh = 0;
-  float last_temp = 0.0f;
-  float last_hum = 0.0f;
-  bool has_env_data = false;
-#if defined(NM_EPD_420_BW)
-  bool _sensors_read_initial = false;
-#endif
+  int next_sensors_refresh = 0;
 
-public:
-  void refresh_sensors(bool force = false) {
-#if defined(NM_EPD_420_BW)
-    if (!_sensors_read_initial || force || !has_env_data || (millis() > next_sensors_refresh)) {
-      _sensors_read_initial = true;
-      next_sensors_refresh = millis() + 60000;
-      if (force || !sensors.hasCache()) {
-        sensors.sampleSensors();
-      } else if (millis() - sensors.getLastReadMs() > 50000) {
-        sensors.triggerAsyncRefresh();
-      }
-      sensors_lpp.reset();
-      sensors_nb = 0;
-      sensors_lpp.addVoltage(TELEM_CHANNEL_SELF, (float)board.getBattMilliVolts() / 1000.0f);
-      sensors.querySensors(0xFF, sensors_lpp);
-      LPPReader reader (sensors_lpp.getBuffer(), sensors_lpp.getSize());
-      uint8_t channel, type;
-      while(reader.readHeader(channel, type)) {
-        if (type == LPP_TEMPERATURE) {
-          float t = 0.0f;
-          reader.readTemperature(t);
-          last_temp = t;
-          has_env_data = true;
-        } else if (type == LPP_RELATIVE_HUMIDITY) {
-          float h = 0.0f;
-          reader.readRelativeHumidity(h);
-          last_hum = h;
-          has_env_data = true;
-        } else {
-          reader.skipData(type);
-        }
-        sensors_nb ++;
-      }
-      sensors_scroll = sensors_nb > UI_RECENT_LIST_SIZE;
-    }
-#else
+  void refresh_sensors() {
     if (millis() > next_sensors_refresh) {
       sensors_lpp.reset();
       sensors_nb = 0;
@@ -253,45 +240,45 @@ public:
       LPPReader reader (sensors_lpp.getBuffer(), sensors_lpp.getSize());
       uint8_t channel, type;
       while(reader.readHeader(channel, type)) {
-        if (type == LPP_TEMPERATURE) {
-          float t = 0.0f;
-          reader.readTemperature(t);
-          last_temp = t;
-          has_env_data = true;
-        } else if (type == LPP_RELATIVE_HUMIDITY) {
-          float h = 0.0f;
-          reader.readRelativeHumidity(h);
-          last_hum = h;
-          has_env_data = true;
-        } else {
-          reader.skipData(type);
-        }
+        reader.skipData(type);
         sensors_nb ++;
       }
       sensors_scroll = sensors_nb > UI_RECENT_LIST_SIZE;
-#if AUTO_OFF_MILLIS > 0
-      next_sensors_refresh = millis() + 5000; // refresh sensor values every 5 sec
-#else
-      next_sensors_refresh = millis() + 60000; // refresh sensor values every 1 min
-#endif
+      if (display.isEink()) // preserve eink displays
+        next_sensors_refresh = millis() + 60000; // refresh sensor values every 1 min
+      else
+        next_sensors_refresh = millis() + 5000; // refresh sensor values every 5 sec
     }
-#endif
   }
+
+public:
   HomeScreen(UITask* task, mesh::RTCClock* rtc, SensorManager* sensors, NodePrefs* node_prefs)
      : _task(task), _rtc(rtc), _sensors(sensors), _node_prefs(node_prefs), _page(0),
-       _shutdown_init(false), sensors_lpp(200) {  }
+       _shutdown_init(false), sensors_lpp(200)
+  {
+    memset(recent, 0, sizeof(recent));
+    recent_next_idx = 0;
+  }
+
+  void addToRecents(ContactInfo &contact) {
+    auto p = &recent[recent_next_idx];
+    recent_next_idx = (recent_next_idx + 1) % UI_RECENT_LIST_SIZE;
+
+    StrHelper::strncpy(p->name, contact.name, sizeof(p->name));
+    p->recv_timestamp = _rtc->getCurrentTime();
+  }
 
 #if UI_DISCOVER_SCREEN
   bool sendDiscoverRequest() {
     uint8_t cmd_bytes[6];
     cmd_bytes[0] = CTL_TYPE_NODE_DISCOVER_REQ | 1; // DISCOVER_REQ | prefix only
     cmd_bytes[1] = 0xFF;     // Repeaters
-    the_mesh.getRNG()->random((uint8_t *) &disc_node_req_tag, 4);  // generate random tag
+    _task->getMesh()->getRNG()->random((uint8_t *) &disc_node_req_tag, 4);  // generate random tag
     memcpy(&cmd_bytes[2], &disc_node_req_tag, 4);
     disc_nodes_count = 0;
-    mesh::Packet* req = the_mesh.createControlData(cmd_bytes, sizeof(cmd_bytes));
+    mesh::Packet* req = _task->getMesh()->createControlData(cmd_bytes, sizeof(cmd_bytes));
     if (req) {
-      the_mesh.sendZeroHop(req);
+      _task->getMesh()->sendZeroHop(req);
       discovery_req_time = millis();
       return true;
     }
@@ -305,9 +292,9 @@ public:
       d->type = packet->payload[0] & 0xF;
       d->snr_out = ((int8_t)packet->payload[1]) / 4.0;
       d->snr_in = radio_driver.getLastSNR();
-      ContactInfo* c = the_mesh.lookupContactByPubKey(&packet->payload[6], 8);
+      ContactInfo* c = _task->getMesh()->lookupContactByPubKey(&packet->payload[6], 8);
       if (c != NULL) {
-        StrHelper::strncpy(d->name, c->name, sizeof(d->name));
+        strncpy(d->name, c->name, 32);
       } else {
         d->name[0] = 0;
       }
@@ -322,8 +309,6 @@ public:
   }
 
   int render(DisplayDriver& display) override {
-    refresh_sensors();
-
     display.setColor(UIColor::title_bkg);
     display.fillRect(0, 0, display.width(), 12);
     char tmp[80];
@@ -355,74 +340,60 @@ public:
     }
 
     if (_page == HomePage::FIRST) {
-      #if defined(ENABLE_WIFI_INTERFACE) || defined(WIFI_SSID)
-      const bool show_wifi = (_node_prefs->wifi_enabled == 1 && _node_prefs->getWifiSSID()[0] != 0);
-      #else
-      const bool show_wifi = false;
-      #endif
-      const int dy = NM_DY(26, show_wifi ? 105 : 85);
       display.setColor(UIColor::primary_txt);
+      #ifdef ENABLE_WIFI_INTERFACE
+      // smaller unread message ui for wifi variants
+      display.setTextSize(1);
+      sprintf(tmp, "Unread Msg: %d", _task->getMsgCount());
+      display.drawTextCentered(display.width() / 2, 22, tmp);
+      #else
+      // larger unread message ui for non wifi variants
       display.setTextSize(2);
       sprintf(tmp, "MSG: %d", _task->getMsgCount());
-      display.drawTextCentered(display.width() / 2, 26 + dy, tmp);
-
+      display.drawTextCentered(display.width() / 2, 22, tmp);
+      #endif
+      if (_node_prefs->ui_show_clock) {
+        display.setTextSize(3);
+        uint32_t now = _rtc->getCurrentTime();
+        now += (int32_t)(_node_prefs->tz_offset * 3600);
+        DateTime dt (now);
+        sprintf(tmp, "%02d:%02d", dt.hour(), dt.minute());
+        display.drawTextCentered(display.width() / 2, 60, tmp);
+        display.setTextSize(1);
+        sprintf(tmp, "%02d/%02d/%d", dt.day(), dt.month(), dt.year());
+        display.drawTextCentered(display.width() / 2, 80, tmp);
+      }
+      #ifdef ENABLE_WIFI_INTERFACE
+        IPAddress ip = WiFi.localIP();
+        snprintf(tmp, sizeof(tmp), "IP: %d.%d.%d.%d", ip[0], ip[1], ip[2], ip[3]);
+        display.setTextSize(1);
+        display.drawTextCentered(display.width() / 2, 32, tmp);
+      #endif
       if (_task->hasConnection()) {
         display.setColor(UIColor::warning_txt);
         display.setTextSize(1);
-        display.drawTextCentered(display.width() / 2, 50 + dy, "< Connected >");
-      } else if (the_mesh.getBLEPin() != 0) { // BT pin
+        if (_node_prefs->ui_show_clock)
+          display.drawTextCentered(display.width() / 2, 110, "< Connected >");
+        else
+          display.drawTextCentered(display.width() / 2, 43, "< Connected >");
+      } else if (_task->getBLEPin() != 0) { // BT pin
         display.setColor(UIColor::warning_txt);
-        display.setTextSize(2);
-        sprintf(tmp, "Pin:%d", the_mesh.getBLEPin());
-        display.drawTextCentered(display.width() / 2, 50 + dy, tmp);
-      }
-
-      if (has_env_data) {
-        display.setColor(UIColor::secondary_txt);
-        display.setTextSize(1);
-        snprintf(tmp, sizeof(tmp), "%.1f C  |  %.0f%% RH", last_temp, last_hum);
-        display.drawTextCentered(display.width() / 2, 74 + dy, tmp);
-      }
-
-      #if defined(ENABLE_WIFI_INTERFACE) || defined(WIFI_SSID)
-        if (show_wifi) {
-          display.setColor(UIColor::secondary_txt);
+        sprintf(tmp, "Pin:%d", _task->getBLEPin());
+        if (_node_prefs->ui_show_clock) {
           display.setTextSize(1);
-          if (WiFi.status() == WL_CONNECTED) {
-            IPAddress ip = WiFi.localIP();
-            snprintf(tmp, sizeof(tmp), "IP: %d.%d.%d.%d", ip[0], ip[1], ip[2], ip[3]);
-          } else {
-            strcpy(tmp, "WiFi: connecting...");
-          }
-          display.drawTextCentered(display.width() / 2, 96 + dy, tmp);
-        }
-      #endif
-    } else if (_page == HomePage::RECENT) {
-      the_mesh.getRecentlyHeard(recent, UI_RECENT_LIST_SIZE);
-      display.setColor(UIColor::primary_txt);
-#if defined(NM_EPD_420_BW)
-      const int row_step = 14;  // spread the list over the full 400x300 panel height
-      bool has_recent = false;
-#else
-      const int row_step = 11;
-#endif
-      int y = 20;
-      for (int i = 0; i < UI_RECENT_LIST_SIZE; i++, y += row_step) {
-        auto a = &recent[i];
-        if (a->name[0] == 0) continue;  // empty slot
-#if defined(NM_EPD_420_BW)
-        has_recent = true;
-#endif
-        int secs = _rtc->getCurrentTime() - a->recv_timestamp;
-#if defined(NM_EPD_420_BW)
-        if (secs < 60) {
-          strcpy(tmp, "now");
-        } else if (secs < 60*60) {
-          sprintf(tmp, "%dm", secs / 60);
+          display.drawTextCentered(display.width() / 2, 110, tmp);
         } else {
-          sprintf(tmp, "%dh", secs / (60*60));
+          display.setTextSize(2);
+          display.drawTextCentered(display.width() / 2, 43, tmp);
         }
-#else
+      }
+    } else if (_page == HomePage::RECENT) {
+      display.setColor(UIColor::primary_txt);
+      int y = 20;
+      for (int i = 0, k = recent_next_idx; i < UI_RECENT_LIST_SIZE; i++, k = (k + 1) % UI_RECENT_LIST_SIZE) {
+        auto a = &recent[k];
+        if (a->name[0] == 0) continue;  // empty slot
+        int secs = _rtc->getCurrentTime() - a->recv_timestamp;
         if (secs < 60) {
           sprintf(tmp, "%ds", secs);
         } else if (secs < 60*60) {
@@ -430,7 +401,6 @@ public:
         } else {
           sprintf(tmp, "%dh", secs / (60*60));
         }
-#endif
 
         int timestamp_width = display.getTextWidth(tmp);
         int max_name_width = display.width() - timestamp_width - 1;
@@ -440,13 +410,11 @@ public:
         display.drawTextEllipsized(0, y, max_name_width, filtered_recent_name);
         display.setCursor(display.width() - timestamp_width - 1, y);
         display.print(tmp);
+        y += 11;
       }
-#if defined(NM_EPD_420_BW)
-      if (!has_recent) {
-        display.setColor(UIColor::secondary_txt);
-        display.drawTextCentered(display.width() / 2, display.height() / 2, "Recent adverts: none");
+      if (y == 20) {
+        display.drawTextCentered(display.width() / 2, 32, "No recent adverts");
       }
-#endif
     } else if (_page == HomePage::RADIO) {
       display.setColor(UIColor::primary_txt);
       display.setTextSize(1);
@@ -464,122 +432,53 @@ public:
       sprintf(tmp, "TX: %ddBm", _node_prefs->tx_power_dbm);
       display.print(tmp);
       display.setCursor(0, 53);
-#if defined(NM_EPD_420_BW)
-      int raw_floor = radio_driver.getNoiseFloor();
-      int smoothed_floor = (raw_floor / 3) * 3; // quantization step of 3 dBm to eliminate screen flicker
-      sprintf(tmp, "Noise floor: %d", smoothed_floor);
-#else
       sprintf(tmp, "Noise floor: %d", radio_driver.getNoiseFloor());
-#endif
       display.print(tmp);
-
-#if defined(NM_EPD_420_BW)
-      // Horizontal separator line between Radio and Sensors
-      display.setColor(UIColor::secondary_txt);
-      display.drawRect(0, 67, display.width(), 1);
-
-      // Render available onboard sensors from CayenneLPP
-      int y = 74;
-      char buf[32];
-      char name[24];
-      LPPReader r(sensors_lpp.getBuffer(), sensors_lpp.getSize());
-      uint8_t channel, type;
-      bool has_sensors = false;
-
-      while (r.readHeader(channel, type)) {
-        float v;
-        switch (type) {
-          case LPP_VOLTAGE:
-            r.readVoltage(v);
-            strcpy(name, "Voltage:");
-            snprintf(buf, sizeof(buf), "%.2fV (%d%%)", v,
-                     NMEPD420Board::estimateLipoPercentage((uint16_t)(v * 1000.0f)));
-            break;
-          case LPP_TEMPERATURE:
-            r.readTemperature(v);
-            strcpy(name, "Temperature:");
-            snprintf(buf, sizeof(buf), "%.1f C", v);
-            break;
-          case LPP_RELATIVE_HUMIDITY:
-            r.readRelativeHumidity(v);
-            strcpy(name, "Humidity:");
-            snprintf(buf, sizeof(buf), "%.0f %% RH", v);
-            break;
-          case LPP_BAROMETRIC_PRESSURE:
-            r.readPressure(v);
-            strcpy(name, "Pressure:");
-            snprintf(buf, sizeof(buf), "%.1f hPa", v);
-            break;
-          case LPP_ALTITUDE:
-            r.readAltitude(v);
-            strcpy(name, "Altitude:");
-            snprintf(buf, sizeof(buf), "%.0f m", v);
-            break;
-          default:
-            r.skipData(type);
-            continue;
-        }
-
-        has_sensors = true;
-        display.setCursor(0, y);
-        display.setColor(UIColor::secondary_txt);
-        display.print(name);
-        display.setColor(UIColor::primary_txt);
-        display.setCursor(display.width() - display.getTextWidth(buf) - 1, y);
-        display.print(buf);
-        y += 14;
-      }
-
-      if (!has_sensors) {
-        display.setCursor(0, y);
-        display.setColor(UIColor::secondary_txt);
-        display.print("No sensors detected");
-      }
-#endif
-#if defined(NM_EPD_420_BW)
-    } else if (_page == HomePage::RF_HEALTH) {
-      nmRenderRfHealthView(display,
-                           _node_prefs->freq,
-                           _node_prefs->sf,
-                           _node_prefs->airtime_factor,
-                           the_mesh.getTotalAirTime(),
-                           the_mesh.getReceiveAirTime(),
-                           the_mesh.getRemainingTxBudget(),
-                           _task->getBattMilliVolts(),
-                           20,
-                           "SD retry: " PRESS_LABEL);
-#endif
+#ifdef BLE_PIN_CODE
     } else if (_page == HomePage::BLUETOOTH) {
-      const int dy = NM_DY(18, 67);
       display.setColor(UIColor::corp_blue);
-      display.drawXbm((display.width() - 32) / 2, 18 + dy,
+      display.drawXbm((display.width() - 32) / 2, 18,
           _task->isBluetoothEnabled() ? bluetooth_on : bluetooth_off,
           32, 32);
       display.setColor(UIColor::secondary_txt);
       display.setTextSize(1);
-      display.drawTextCentered(display.width() / 2, 56 + dy, "toggle: " PRESS_LABEL);
+      display.drawTextCentered(display.width() / 2, 64 - 11, "toggle: " PRESS_LABEL);
+#endif
     } else if (_page == HomePage::ADVERT) {
-      const int dy = NM_DY(18, 67);
       display.setColor(UIColor::corp_blue);
-      display.drawXbm((display.width() - 32) / 2, 18 + dy, advert_icon, 32, 32);
+      display.drawXbm((display.width() - 32) / 2, 18, advert_icon, 32, 32);
       display.setColor(UIColor::secondary_txt);
-      display.drawTextCentered(display.width() / 2, 56 + dy, "advert: " PRESS_LABEL);
+      display.drawTextCentered(display.width() / 2, 64 - 11, "advert: " PRESS_LABEL);
 #if ENV_INCLUDE_GPS == 1
     } else if (_page == HomePage::GPS) {
       LocationProvider* nmea = sensors.getLocationProvider();
       char buf[50];
       int y = 18;
       bool gps_state = _task->getGPSState();
-#ifdef PIN_GPS_SWITCH
-      bool hw_gps_state = digitalRead(PIN_GPS_SWITCH);
-      if (gps_state != hw_gps_state) {
-        strcpy(buf, gps_state ? "gps off(hw)" : "gps off(sw)");
-      } else {
-        strcpy(buf, gps_state ? "gps on" : "gps off");
+      bool hw_gps_state = nmea != NULL && nmea->isHardwareEnabled();
+      uint32_t period = nmea != NULL ? nmea->getGpsPeriod() : 0;
+      char fix_buf[12] = "";
+      bool hasFix = false;
+      if (nmea != NULL) {
+        uint32_t fix_age = nmea->getLastFixAge();
+        if (fix_age == UINT32_MAX) {
+          strcpy(fix_buf, "no fix");
+        } else {
+          formatFixAge(fix_buf, sizeof(fix_buf), fix_age);
+          hasFix = true;
+        }
       }
-#else
-      strcpy(buf, gps_state ? "gps on" : "gps off");
-#endif
+      if (nmea != NULL && nmea->hasHardwareEnableState() && gps_state != hw_gps_state) {
+        strcpy(buf, gps_state ? "gps off(hw)" : "gps off(sw)");
+      } else if (!gps_state) {
+        strcpy(buf, "gps off");
+      } else if (period == 0) {
+        strcpy(buf, "gps on");
+      } else {
+        char per[12];
+        formatGpsPeriod(per, sizeof(per), period);
+        snprintf(buf, sizeof(buf), "%s (%s)", nmea != NULL && nmea->isActive() ? "active" : "sleep", per);
+      }
       display.setColor(UIColor::primary_txt);
       display.drawTextLeftAlign(0, y, buf);
       if (nmea == NULL) {
@@ -588,14 +487,14 @@ public:
         display.drawTextLeftAlign(0, y, "Can't access GPS");
       } else {
         display.setColor(UIColor::primary_txt);
-        strcpy(buf, nmea->isValid()?"fix":"no fix");
-        display.drawTextRightAlign(display.width()-1, y, buf);
+        display.drawTextRightAlign(display.width()-1, y, fix_buf);
         y = y + 12;
         display.setColor(UIColor::secondary_txt);
         display.drawTextLeftAlign(0, y, "sat");
         display.setColor(UIColor::primary_txt);
         sprintf(buf, "%d", nmea->satellitesCount());
         display.drawTextRightAlign(display.width()-1, y, buf);
+        if (!hasFix) return 5000;
         y = y + 12;
         display.setColor(UIColor::secondary_txt);
         display.drawTextLeftAlign(0, y, "pos");
@@ -616,6 +515,11 @@ public:
     } else if (_page == HomePage::SENSORS) {
       int y = 18;
       refresh_sensors();
+      if (sensors_nb == 0) {
+        display.setColor(UIColor::primary_txt);
+        display.drawTextCentered(display.width() / 2, 32, "No sensor readings");
+        return 5000;
+      }
       char buf[30];
       char name[30];
       LPPReader r(sensors_lpp.getBuffer(), sensors_lpp.getSize());
@@ -690,19 +594,14 @@ public:
     } else if (_page == HomePage::DISCOVERY) {
       int count = disc_nodes_count;
       display.setColor(UIColor::primary_txt);
-#if defined(NM_EPD_420_BW)
-      const int row_step = 14;
-#else
-      const int row_step = 11;
-#endif
       int y = 20;
-      for (int i = 0; i < count; i++, y += row_step) {
+      for (int i = 0; i < count; i++, y += 11) {
         char name[32];
         auto a = &discovered[i];
-        if ((a->name[0] == 0) || !discovery_disp_names) {
+        if ((a->name[0] == 0) || !_node_prefs->ui_nd_name) {
           mesh::Utils::toHex(name, a->pubkey_prefix, 4);
         } else {
-          StrHelper::strncpy(name, a->name, sizeof(name));
+          strncpy(name, a->name, 32);
         }
         char filtered_name[sizeof(name)];
         char snr_s[12];
@@ -718,23 +617,10 @@ public:
         display.setCursor(display.width() - snr_width - 1, y);
         display.print(snr_s);
       }
-      if (discovery_req_time != 0 && millis() < discovery_req_time + 5000) {
-#if defined(NM_EPD_420_BW)
-        display.setColor(UIColor::secondary_txt);
-        display.drawTextCentered(display.width() / 2, display.height() - 16, "Scanning repeaters...");
-#endif
+      if (millis() < discovery_req_time + 5000) {
         return 1000; // more frequent updates just after req
-      } else if (count < DISCOVERED_NODES_TABLE_SIZE - 1) { // show prompt if list not full
-#if defined(NM_EPD_420_BW)
-        if (count == 0) {
-          display.setColor(UIColor::secondary_txt);
-          display.drawTextCentered(display.width() / 2, display.height() / 2 - 6, "Repeater discovery");
-        }
-        y = display.height() - 16;
-#else
+      } else if (count < DISCOVERED_NODES_TABLE_SIZE -1) { // show only 5 sec after last disc
         y = 10 + 11 * DISCOVERED_NODES_TABLE_SIZE;
-#endif
-        display.setColor(UIColor::secondary_txt);
         display.drawTextCentered(display.width() / 2, y, "discover: " PRESS_LABEL);
       }
 #endif
@@ -743,29 +629,16 @@ public:
       display.setColor(UIColor::corp_blue);
       display.setTextSize(1);
       if (_shutdown_init) {
-        const int dy = NM_DY(34, 61);
         display.setColor(UIColor::warning_txt);
-        display.drawTextCentered(display.width() / 2, 34 + dy, "hibernating...");
-#if defined(NM_EPD_420_BW)
-        display.setColor(UIColor::secondary_txt);
-        display.drawTextCentered(display.width() / 2, 50 + dy, "Press BOOT to wake");
-#endif
+        display.drawTextCentered(display.width() / 2, 34, "hibernating...");
       } else {
-        const int dy = NM_DY(18, 81);
         display.setColor(UIColor::secondary_txt);
-        display.drawXbm((display.width() - 32) / 2, 18 + dy, power_icon, 32, 32);
-        display.drawTextCentered(display.width() / 2, 56 + dy, "hibernate: " PRESS_LABEL);
-#if defined(NM_EPD_420_BW)
-        display.drawTextCentered(display.width() / 2, 70 + dy, "Wake: Press BOOT");
-#endif
+        display.drawXbm((display.width() - 32) / 2, 18, power_icon, 32, 32);
+        display.drawTextCentered(display.width() / 2, 64 - 11, "hibernate:" PRESS_LABEL);
       }
+#endif
     }
-#endif
-#if defined(NM_EPD_420_BW)
-    return 30000;  // next render after 30000 ms (30s idle on E-Paper)
-#else
     return 5000;   // next render after 5000 ms
-#endif
   }
 
   bool handleInput(char c) override {
@@ -775,7 +648,6 @@ public:
     }
     if (c == KEY_NEXT || c == KEY_RIGHT) {
       _page = (_page + 1) % HomePage::Count;
-#if !defined(NM_EPD_420_BW)
       if (_page == HomePage::RECENT) {
         _task->showAlert("Recent adverts", 800);
       }
@@ -784,9 +656,9 @@ public:
         _task->showAlert("Repeater disc", 800);
       }
 #endif
-#endif
       return true;
     }
+#ifdef BLE_PIN_CODE
     if (c == KEY_ENTER && _page == HomePage::BLUETOOTH) {
       if (_task->isBluetoothEnabled()) {  // toggle Bluetooth on/off
         _task->disableBluetooth();
@@ -795,35 +667,27 @@ public:
       }
       return true;
     }
+#endif
     if (c == KEY_ENTER && _page == HomePage::ADVERT) {
       _task->notify(UIEventType::ack);
-      if (the_mesh.advert()) {
+
+      mesh::Packet* pkt;
+      if (_node_prefs->advert_loc_policy == ADVERT_LOC_NONE) {
+        pkt = _task->getMesh()->createSelfAdvert(_node_prefs->node_name);
+      } else {
+        pkt = _task->getMesh()->createSelfAdvert(_node_prefs->node_name, sensors.node_lat, sensors.node_lon);
+      }
+      if (pkt) {
+        _task->getMesh()->sendZeroHop(pkt);
         _task->showAlert("Advert sent!", 1000);
       } else {
         _task->showAlert("Advert failed..", 1000);
       }
       return true;
     }
-    if (c == KEY_ENTER && _page == HomePage::RADIO) {
-#if defined(NM_EPD_420_BW)
-      refresh_sensors(true);
-#else
-      next_sensors_refresh = 0;
-#endif
-      _task->showAlert("Sensors refreshed", 800);
-      return true;
-    }
-#if defined(NM_EPD_420_BW)
-    if (c == KEY_ENTER && _page == HomePage::RF_HEALTH) {
-      sd_logger.retryMount();
-      display.forceFullRefresh();
-      _task->showAlert(sd_logger.isMounted() ? "SD mounted!" : "SD absent", 1000);
-      return true;
-    }
-#endif
 #if ENV_INCLUDE_GPS == 1
     if (c == KEY_ENTER && _page == HomePage::GPS) {
-      _task->toggleGPS();
+      if (_node_prefs->ui_gps_action == 1) _task->triggerGPS(); else _task->toggleGPS();
       return true;
     }
 #endif
@@ -842,7 +706,7 @@ public:
       return true;
     }
     if (c == KEY_SELECT && _page == HomePage::DISCOVERY) {
-      discovery_disp_names = !discovery_disp_names;
+      _node_prefs->ui_nd_name = !_node_prefs->ui_nd_name;
       return true;
     }
 #endif
@@ -856,8 +720,8 @@ public:
   }
 };
 
-#ifndef MAX_TEXT_LEN
-  #define MAX_TEXT_LEN 160
+#ifndef UI_MSG_PREVIEW_SIZE
+  #define UI_MSG_PREVIEW_SIZE 78
 #endif
 
 class MsgPreviewScreen : public UIScreen {
@@ -867,79 +731,41 @@ class MsgPreviewScreen : public UIScreen {
   struct MsgEntry {
     uint32_t timestamp;
     char origin[62];
-#if defined(NM_EPD_420_BW)
-    char msg[MAX_TEXT_LEN + 1];
-#else
-    char msg[78];
-#endif
+    char msg[UI_MSG_PREVIEW_SIZE];
   };
   #define MAX_UNREAD_MSGS   32
   int num_unread;
-  int view_idx = 0;
   int head = MAX_UNREAD_MSGS - 1; // index of latest unread message
   MsgEntry unread[MAX_UNREAD_MSGS];
 
 public:
-  MsgPreviewScreen(UITask* task, mesh::RTCClock* rtc) : _task(task), _rtc(rtc) { num_unread = 0; view_idx = 0; }
+  MsgPreviewScreen(UITask* task, mesh::RTCClock* rtc) : _task(task), _rtc(rtc) { num_unread = 0; }
 
-  void addPreview(uint8_t path_len, const char* from_name, const char* msg) {
+  void addPreview(uint8_t path_count, const char* from_name, const char* msg) {
     head = (head + 1) % MAX_UNREAD_MSGS;
     if (num_unread < MAX_UNREAD_MSGS) num_unread++;
-    view_idx = 0; // focus newest message
 
     auto p = &unread[head];
     p->timestamp = _rtc->getCurrentTime();
-    if (path_len == 0xFF) {
+    if (path_count == 0xFF) {
       snprintf(p->origin, sizeof(p->origin), "(D) %s:", from_name);
     } else {
-      snprintf(p->origin, sizeof(p->origin), "(%d) %s:", (uint32_t) path_len, from_name);
+      snprintf(p->origin, sizeof(p->origin), "(%d) %s:", (uint32_t) path_count, from_name);
     }
     StrHelper::strncpy(p->msg, msg, sizeof(p->msg));
-#if defined(NM_EPD_420_BW)
-    // Prevent cutting multi-byte UTF-8 sequence at the end of buffer
-    size_t len = strlen(p->msg);
-    if (len > 0 && strlen(msg) >= sizeof(p->msg)) {
-      size_t i = len;
-      while (i > 0 && ((uint8_t)p->msg[i - 1] & 0xC0) == 0x80) {
-        i--;
-      }
-      if (i > 0 && ((uint8_t)p->msg[i - 1] & 0xC0) == 0xC0) {
-        uint8_t lead = (uint8_t)p->msg[i - 1];
-        size_t needed = (lead >= 0xF0) ? 4 : (lead >= 0xE0) ? 3 : 2;
-        if (len - (i - 1) < needed) {
-          p->msg[i - 1] = '\0';
-        }
-      }
-    }
-#endif
   }
 
   int render(DisplayDriver& display) override {
-    char tmp[24];
+    char tmp[16];
     display.setCursor(0, 0);
     display.setTextSize(1);
     display.setColor(UIColor::corp_blue);
-    if (num_unread > 1) {
-      snprintf(tmp, sizeof(tmp), "Unread: %d/%d", view_idx + 1, num_unread);
-    } else {
-      snprintf(tmp, sizeof(tmp), "Unread: %d", num_unread);
-    }
+    sprintf(tmp, "Unread: %d", num_unread);
     display.print(tmp);
 
-    if (view_idx < 0 || view_idx >= num_unread) view_idx = 0;
-    int entry_idx = (head + MAX_UNREAD_MSGS - view_idx) % MAX_UNREAD_MSGS;
-    auto p = &unread[entry_idx];
+    auto p = &unread[head];
 
     int secs = _rtc->getCurrentTime() - p->timestamp;
-#if defined(NM_EPD_420_BW)
-    if (secs < 60) {
-      strcpy(tmp, "now");
-    } else if (secs < 60*60) {
-      sprintf(tmp, "%dm", secs / 60);
-    } else {
-      sprintf(tmp, "%dh", secs / (60*60));
-    }
-#else
     if (secs < 60) {
       sprintf(tmp, "%ds", secs);
     } else if (secs < 60*60) {
@@ -947,7 +773,6 @@ public:
     } else {
       sprintf(tmp, "%dh", secs / (60*60));
     }
-#endif
     display.setCursor(display.width() - display.getTextWidth(tmp) - 2, 0);
     display.print(tmp);
 
@@ -965,37 +790,20 @@ public:
     display.translateUTF8ToBlocks(filtered_msg, p->msg, sizeof(filtered_msg));
     display.printWordWrap(filtered_msg, display.width());
 
-#if defined(NM_EPD_420_BW) || AUTO_OFF_MILLIS==0 // e-ink display
-    return 60000; // 60 s (refresh only when minutes change or on user interaction)
-#else
-    return 1000;  // next render after 1000 ms
-#endif
+    return display.isEink() ? 10000 : 1000; // 10 s for eink
   }
 
   bool handleInput(char c) override {
     if (c == KEY_NEXT || c == KEY_RIGHT) {
-      view_idx++;
-      if (view_idx >= num_unread) {
-        num_unread = 0;
-        view_idx = 0;
+      head = (head + MAX_UNREAD_MSGS - 1) % MAX_UNREAD_MSGS;
+      num_unread--;
+      if (num_unread == 0) {
         _task->gotoHomeScreen();
       }
       return true;
     }
-    if (c == KEY_PREV || c == KEY_LEFT) {
-      if (view_idx > 0) {
-        view_idx--;
-      } else {
-        num_unread = 0;
-        view_idx = 0;
-        _task->gotoHomeScreen();
-      }
-      return true;
-    }
-    // Double-Click / Long-Press BOOT (KEY_SELECT / KEY_ENTER): Dismiss all immediately
-    if (c == KEY_SELECT || c == KEY_ENTER) {
+    if (c == KEY_ENTER) {
       num_unread = 0;  // clear unread queue
-      view_idx = 0;
       _task->gotoHomeScreen();
       return true;
     }
@@ -1003,25 +811,31 @@ public:
   }
 };
 
-void UITask::begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* node_prefs) {
+void UITask::begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* node_prefs, MultiSerialInterface* serial,
+                   BaseChatMesh* mesh, uint32_t ble_pin, const char* ver, const char* build_date)
+{
   _display = display;
   _sensors = sensors;
-  _auto_off = millis() + AUTO_OFF_MILLIS;
+  _interfaceManager = serial;
+  the_mesh = mesh;
+  _ble_pin = ble_pin;
 
 #if defined(PIN_USER_BTN)
   user_btn.begin();
 #endif
-#if defined(NM_EPD_420_BW)
-  boot_btn.begin();
-#endif
 #if defined(PIN_USER_BTN_ANA)
   analog_btn.begin();
 #endif
+#if defined(BACKLIGHT_BTN)
+  backlight_btn.begin();
+#endif
 
   _node_prefs = node_prefs;
+  _auto_off = millis() + _node_prefs->ui_auto_off_delay * 1000;
+  _backlight_off = millis() + _node_prefs->ui_backlight_delay * 1000;
 
   if (_display != NULL) {
-    _display->turnOn();
+    _display->turnOn(_node_prefs->ui_max_partial);
   }
 
 #ifdef PIN_BUZZER
@@ -1037,7 +851,7 @@ void UITask::begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* no
   ui_started_at = millis();
   _alert_expiry = 0;
 
-  splash = new SplashScreen(this);
+  splash = new SplashScreen(this, ver, build_date);
   home = new HomeScreen(this, &rtc_clock, sensors, node_prefs);
   msg_preview = new MsgPreviewScreen(this, &rtc_clock);
   setCurrScreen(splash);
@@ -1077,19 +891,24 @@ switch(t){
 #endif
 }
 
-
 void UITask::onMessageRecv(mesh::Packet *pkt, const ContactInfo &from, uint8_t txt_type, uint32_t sender_timestamp, const char* text) {
-  uint8_t path_len = pkt->isRouteFlood() ? pkt->path_len : 0xFF;
-  ((MsgPreviewScreen *) msg_preview)->addPreview(path_len, from.name, text);
+  // we only want to show text messages on display, not cli data
+  if (!(txt_type == TXT_TYPE_PLAIN || txt_type == TXT_TYPE_SIGNED_PLAIN)) return;
+
+  uint8_t path_count = pkt->isRouteFlood() ? pkt->getPathHashCount() : 0xFF;
+  ((MsgPreviewScreen *) msg_preview)->addPreview(path_count, from.name, text);
   setCurrScreen(msg_preview);
 
   if (_display != NULL) {
     if (!_display->isOn() && !hasConnection()) {
-      _display->turnOn();
+      _display->turnOn(_node_prefs->ui_max_partial);
     }
     if (_display->isOn()) {
-      _auto_off = millis() + AUTO_OFF_MILLIS;  // extend the auto-off timer
+      _auto_off = millis() + _node_prefs->ui_auto_off_delay * 1000;  // extend the auto-off timer
       _next_refresh = 100;  // trigger refresh
+      if (_node_prefs->ui_backlight_on_msgs) {
+        _backlight_off = millis() + _node_prefs->ui_backlight_delay * 1000;
+      }
     }
   }
 
@@ -1099,17 +918,17 @@ void UITask::onMessageRecv(mesh::Packet *pkt, const ContactInfo &from, uint8_t t
 }
 
 void UITask::onChannelMessageRecv(mesh::Packet *pkt, ChannelDetails& channel_details, const char* text) {
-  uint8_t path_len = pkt->isRouteFlood() ? pkt->path_len : 0xFF;
-  ((MsgPreviewScreen *) msg_preview)->addPreview(path_len, channel_details.name, text);
+  uint8_t path_count = pkt->isRouteFlood() ? pkt->getPathHashCount() : 0xFF;
+  ((MsgPreviewScreen *) msg_preview)->addPreview(path_count, channel_details.name, text);
   setCurrScreen(msg_preview);
 
   if (_display != NULL) {
     if (!_display->isOn() && !hasConnection()) {
-      _display->turnOn();
+      _display->turnOn(_node_prefs->ui_max_partial);
     }
     if (_display->isOn()) {
-      _auto_off = millis() + AUTO_OFF_MILLIS;  // extend the auto-off timer
-      _next_refresh = 100;  // trigger refresh
+    _auto_off = millis() + _node_prefs->ui_auto_off_delay * 1000;  // extend the auto-off timer
+    _next_refresh = 100;  // trigger refresh
     }
   }
 
@@ -1129,15 +948,14 @@ void UITask::onDiscoveredContact(ContactInfo &contact, bool is_new, uint8_t path
   if (!hasConnection()) {
     notify(UIEventType::newContactMessage);
   }
+
+  ((HomeScreen *) home)->addToRecents(contact);
 }
 
 void UITask::onControlDataRecv(const mesh::Packet* packet) {
 #if UI_DISCOVER_SCREEN
   if (packet->payload_len >= 14 && (packet->payload[0] & 0xF0) == CTL_TYPE_NODE_DISCOVER_RESP) {
     ((HomeScreen *) home)->handleDiscoverResponse(packet);
-    if (_display != NULL && _display->isOn()) {
-      _next_refresh = millis() + 200;
-    }
   }
 #endif
 }
@@ -1189,79 +1007,74 @@ void UITask::shutdown(bool restart){
   if (restart) {
     _board->reboot();
   } else {
+    if (_display->isEink()) {
+      _display->turnOff(true);
+    }
     // Power off board including radio, display, GPS and components
     _board->powerOff();
   }
 }
 
 bool UITask::isButtonPressed() const {
-  bool pressed = false;
 #ifdef PIN_USER_BTN
-  pressed = pressed || user_btn.isPressed();
+  return user_btn.isPressed();
+#else
+  return false;
 #endif
-#if defined(NM_EPD_420_BW)
-  pressed = pressed || boot_btn.isPressed();
-#endif
-  return pressed;
 }
 
 void UITask::loop() {
   char c = 0;
 #if UI_HAS_JOYSTICK
   int ev = user_btn.check();
+  if (_locked) ev = handleLocked(ev, KEY_ENTER);
   if (ev == BUTTON_EVENT_CLICK) {
     c = checkDisplayOn(KEY_ENTER);
   } else if (ev == BUTTON_EVENT_LONG_PRESS) {
     c = handleLongPress(KEY_ENTER);  // REVISIT: could be mapped to different key code
   }
   ev = joystick_left.check();
+  if (_locked) ev = handleLocked(ev, KEY_LEFT);
   if (ev == BUTTON_EVENT_CLICK) {
     c = checkDisplayOn(KEY_LEFT);
   } else if (ev == BUTTON_EVENT_LONG_PRESS) {
     c = handleLongPress(KEY_LEFT);
   }
   ev = joystick_right.check();
+  if (_locked) ev = handleLocked(ev, KEY_RIGHT);
   if (ev == BUTTON_EVENT_CLICK) {
     c = checkDisplayOn(KEY_RIGHT);
   } else if (ev == BUTTON_EVENT_LONG_PRESS) {
     c = handleLongPress(KEY_RIGHT);
   }
   ev = back_btn.check();
-  if (ev == BUTTON_EVENT_TRIPLE_CLICK) {
+  if (_locked && ev != BUTTON_EVENT_NONE
+      && ev != BUTTON_EVENT_TRIPLE_CLICK) {   // buzzer toggle still works while locked
+    checkDisplayOn(0);
+    if (ev == BUTTON_EVENT_DOUBLE_CLICK) {   // unlock needs a joystick press within 3 sec
+      _unlock_until = millis() + 3000;
+      showAlert("Now press joystick", 3000);
+    } else {
+      showAlert("Locked: Menu x2", 1200);
+    }
+  } else if (ev == BUTTON_EVENT_DOUBLE_CLICK) {
+    lockButtons(true);
+  } else if (ev == BUTTON_EVENT_TRIPLE_CLICK) {
     c = handleTripleClick(KEY_SELECT);
   }
-#elif defined(NM_EPD_420_BW)
-  int boot_ev = boot_btn.check();
-  if (boot_ev == BUTTON_EVENT_CLICK) {
-    c = checkDisplayOn(KEY_NEXT);
-  } else if (boot_ev == BUTTON_EVENT_LONG_PRESS) {
-    c = handleLongPress(KEY_ENTER);
-  } else if (boot_ev == BUTTON_EVENT_DOUBLE_CLICK) {
-    checkDisplayOn(0);
-    display.forceFullRefresh();
-    showAlert("Screen Refresh", 800);
-    _next_refresh = 0;
-    if (home) {
-      ((HomeScreen *) home)->refresh_sensors(true);
-    }
-  }
-
-  int ev = user_btn.check();
-  if (c == 0 && ev == BUTTON_EVENT_CLICK) {
-    c = checkDisplayOn(KEY_PREV);
-  } else if (c == 0 && ev == BUTTON_EVENT_LONG_PRESS) {
-    c = handleLongPress(KEY_PREV);
-  } else if (boot_ev != BUTTON_EVENT_DOUBLE_CLICK && ev == BUTTON_EVENT_DOUBLE_CLICK) {
-    checkDisplayOn(0);
-    display.forceFullRefresh();
-    showAlert("Screen Refresh", 800);
-    _next_refresh = 0;
-    if (home) {
-      ((HomeScreen *) home)->refresh_sensors(true);
-    }
-  } 
 #elif defined(PIN_USER_BTN)
   int ev = user_btn.check();
+  #ifdef UI_HAS_NAV_INPUT
+  if (ev == BUTTON_EVENT_CLICK) {
+    c = checkDisplayOn(KEY_ENTER);
+  } else if (ev == BUTTON_EVENT_LONG_PRESS) {
+    display.turnOff(true);
+  } else if (ev == BUTTON_EVENT_DOUBLE_CLICK) {
+    c = handleDoubleClick(KEY_SELECT);
+  } else if (ev == BUTTON_EVENT_TRIPLE_CLICK) {
+    c = handleTripleClick(KEY_SELECT);
+  }
+  #else
   if (ev == BUTTON_EVENT_CLICK) {
     c = checkDisplayOn(KEY_NEXT);
   } else if (ev == BUTTON_EVENT_LONG_PRESS) {
@@ -1271,14 +1084,15 @@ void UITask::loop() {
   } else if (ev == BUTTON_EVENT_TRIPLE_CLICK) {
     c = handleTripleClick(KEY_SELECT);
   }
+  #endif  
 #endif
 #if defined(UI_HAS_ROTARY_INPUT)
   RotaryInputEvent rotaryEv = rotary_input.poll();
-  if (c == 0 && _display != NULL && _display->isOn()) {
+  if (c == 0 && _display != NULL) {
     if (rotaryEv == RotaryInputEvent::Next) {
-      c = KEY_NEXT;
+      c = checkDisplayOn(KEY_NEXT);
     } else if (rotaryEv == RotaryInputEvent::Prev) {
-      c = KEY_PREV;
+      c = checkDisplayOn(KEY_PREV);
     }
   }
 #endif
@@ -1297,34 +1111,66 @@ void UITask::loop() {
     _analogue_pin_read_millis = millis();
   }
 #endif
+#if defined(DISP_BACKLIGHT) || defined(EXP_PIN_BACKLIGHT)
 #if defined(BACKLIGHT_BTN)
   if (millis() > next_backlight_btn_check) {
-    bool touch_state = digitalRead(PIN_BUTTON2);
-#if defined(DISP_BACKLIGHT)
-    digitalWrite(DISP_BACKLIGHT, !touch_state);
-#elif defined(EXP_PIN_BACKLIGHT)
-    expander.digitalWrite(EXP_PIN_BACKLIGHT, !touch_state);
-#endif
-    next_backlight_btn_check = millis() + 300;
+    if (backlight_btn.isPressed()) {
+      if (!_display->isOn()) {
+        _display->turnOn(_node_prefs->ui_max_partial);
+        _next_refresh = 0;
+      }
+      _auto_off = millis() + _node_prefs->ui_auto_off_delay * 1000;   // extend auto-off timer
+      _backlight_off = millis() + _node_prefs->ui_backlight_delay * 1000; // extend auto_off for backlight
+    }
+    next_backlight_btn_check = millis() + 100;
   }
+  int bev = backlight_btn.check();
+  if (bev == BUTTON_EVENT_DOUBLE_CLICK) {
+    _display->forceFullRefresh();
+  } else if (bev == BUTTON_EVENT_TRIPLE_CLICK) {
+    _display->turnOff(true);
+    _backlight_off = 0;
+  }
+#endif
+
+  bool backlight_state;
+  if (_node_prefs->ui_backlight_delay == -1) {
+    backlight_state = true;
+  } else if (_node_prefs->ui_backlight_delay < -1) {
+    backlight_state = false;
+  } else if (_node_prefs->ui_backlight_delay == 0) {
+    backlight_state = false;
+    #ifdef BACKLIGHT_BTN
+      backlight_state = backlight_btn.isPressed();
+    #endif
+  } else {
+    backlight_state = (millis() < _backlight_off);
+  }
+
+#if defined(DISP_BACKLIGHT)
+  digitalWrite(DISP_BACKLIGHT, backlight_state);
+#elif defined(EXP_PIN_BACKLIGHT)
+  expander.digitalWrite(EXP_PIN_BACKLIGHT, backlight_state);
+#endif
 #endif
 
   if (c != 0 && curr) {
     curr->handleInput(c);
-    _auto_off = millis() + AUTO_OFF_MILLIS;   // extend auto-off timer
+    _auto_off = millis() + _node_prefs->ui_auto_off_delay * 1000;   // extend auto-off timer
     _next_refresh = 100;  // trigger refresh
   }
 
   userLedHandler();
 
 #ifdef PIN_BUZZER
+  if (buzzer.isQuiet() != (bool)_node_prefs->buzzer_quiet) buzzer.quiet(_node_prefs->buzzer_quiet);
   if (buzzer.isPlaying())  buzzer.loop();
 #endif
 
   if (curr) curr->poll();
 
   if (_display != NULL && _display->isOn()) {
-    if (millis() >= _next_refresh && curr && !_display->isBusy()) {
+    if (millis() >= _next_refresh && curr) {
       _display->startFrame();
       int delay_millis = curr->render(*_display);
       if (millis() < _alert_expiry) {  // render alert popup
@@ -1342,20 +1188,27 @@ void UITask::loop() {
       }
       _display->endFrame();
     }
-#if AUTO_OFF_MILLIS > 0
+    if (_node_prefs->ui_auto_off_delay > 0) {
 #ifdef KEEP_DISPLAY_ON_USB
-    // Opt-in: refresh the auto-off deadline while externally powered, so the
-    // timer counts from the moment external power is removed. Off by default
-    // because OLED panels burn in quickly; only enable for LCD targets or
-    // where the display is replaceable.
-    if (board.isExternalPowered()) {
-      _auto_off = millis() + AUTO_OFF_MILLIS;
-    }
+      // Opt-in: refresh the auto-off deadline while externally powered, so the
+      // timer counts from the moment external power is removed. Off by default
+      // because OLED panels burn in quickly; only enable for LCD targets or
+      // where the display is replaceable.
+      if (board.isExternalPowered()) {
+        _auto_off = millis() + _node_prefs->ui_auto_off_delay * 1000;
+      }
 #endif
-    if (millis() > _auto_off) {
-      _display->turnOff();
+      if (millis() > _auto_off) {
+        if (_node_prefs->ui_auto_off_blank &&
+              !(_node_prefs->ui_auto_off_keep_msgs 
+                          && curr == msg_preview)) { 
+            // don't blank if messages are waiting
+            _display->turnOff(true);
+        } else {
+          _display->turnOff();
+        }
+      }
     }
-#endif
   }
 
 #ifdef PIN_VIBRATION
@@ -1387,29 +1240,23 @@ void UITask::loop() {
 char UITask::checkDisplayOn(char c) {
   if (_display != NULL) {
     if (!_display->isOn()) {
-      _display->turnOn();   // turn display on and consume event
+      _display->turnOn(_node_prefs->ui_max_partial);   // turn display on and consume event
       c = 0;
     }
-    _auto_off = millis() + AUTO_OFF_MILLIS;   // extend auto-off timer
+    _auto_off = millis() + _node_prefs->ui_auto_off_delay * 1000;   // extend auto-off timer
+    if (_node_prefs->ui_backlight_on_keys) {
+      _backlight_off = millis() + _node_prefs->ui_backlight_delay * 1000;
+    }
     _next_refresh = 0;  // trigger refresh
   }
   return c;
 }
 
 char UITask::handleLongPress(char c) {
-#if defined(NM_EPD_420_BW)
-  if (curr == splash && (millis() - ui_started_at < 8000)) {   // only enter CLI/rescue on long-press during splash screen
-    the_mesh.enterCLIRescue();
-    showAlert("CLI Rescue Mode", 3000);
-    _next_refresh = 0;
-    c = 0;   // consume event
-  }
-#else
   if (millis() - ui_started_at < 8000) {   // long press in first 8 seconds since startup -> CLI/rescue
-    the_mesh.enterCLIRescue();
+    the_mesh->enterCLIRescue();
     c = 0;   // consume event
   }
-#endif
   return c;
 }
 
@@ -1426,6 +1273,31 @@ char UITask::handleTripleClick(char c) {
   c = 0;
   return c;
 }
+
+#if UI_HAS_JOYSTICK
+// buttons locked: ignore the joystick, except a press just after Menu double-click (unlock)
+int UITask::handleLocked(int ev, char key) {
+  if (ev == BUTTON_EVENT_NONE) return ev;
+  if (ev == BUTTON_EVENT_LONG_PRESS && millis() - ui_started_at < 8000) return ev;  // keep CLI/rescue
+
+  if (_display != NULL && _display->isOn()) {   // if screen is off, leave it off
+    if (key == KEY_ENTER && ev == BUTTON_EVENT_CLICK && millis() < _unlock_until) {
+      lockButtons(false);
+    } else {
+      checkDisplayOn(0);
+      showAlert("Locked: Menu x2", 1200);
+    }
+  }
+  return BUTTON_EVENT_NONE;
+}
+
+void UITask::lockButtons(bool lock) {
+  _locked = lock;
+  _unlock_until = 0;
+  checkDisplayOn(0);
+  showAlert(lock ? "Keys locked" : "Unlocked", 800);
+}
+#endif
 
 bool UITask::getGPSState() {
   if (_sensors != NULL) {
@@ -1446,21 +1318,28 @@ void UITask::toggleGPS() {
     for (int i = 0; i < num; i++) {
       if (strcmp(_sensors->getSettingName(i), "gps") == 0) {
         if (strcmp(_sensors->getSettingValue(i), "1") == 0) {
-          _sensors->setSettingValue("gps", "0");
-          _node_prefs->gps_enabled = 0;
+          _node_prefs->getGpsPrefs()->setGpsEnabled(*_sensors, false);
           notify(UIEventType::ack);
         } else {
-          _sensors->setSettingValue("gps", "1");
-          _node_prefs->gps_enabled = 1;
+          _node_prefs->getGpsPrefs()->setGpsEnabled(*_sensors, true);
           notify(UIEventType::ack);
         }
-        the_mesh.savePrefs();
-        showAlert(_node_prefs->gps_enabled ? "GPS: Enabled" : "GPS: Disabled", 800);
+        the_mesh->savePrefs();
+        showAlert(_node_prefs->getGpsPrefs()->isGpsEnabled() ? "GPS: Enabled" : "GPS: Disabled", 800);
         _next_refresh = 0;
         break;
       }
     }
   }
+}
+
+void UITask::triggerGPS() {
+  LocationProvider* location = _sensors != NULL ? _sensors->getLocationProvider() : NULL;
+  if (location != NULL && !(location->hasHardwareEnableState() && !location->isHardwareEnabled())
+      && location->startOnce()) {
+    notify(UIEventType::ack);
+  }
+  _next_refresh = 0;
 }
 
 void UITask::toggleBuzzer() {
@@ -1473,7 +1352,7 @@ void UITask::toggleBuzzer() {
       buzzer.quiet(true);
     }
     _node_prefs->buzzer_quiet = buzzer.isQuiet();
-    the_mesh.savePrefs();
+    the_mesh->savePrefs();
     showAlert(buzzer.isQuiet() ? "Buzzer: OFF" : "Buzzer: ON", 800);
     _next_refresh = 0;  // trigger refresh
   #endif

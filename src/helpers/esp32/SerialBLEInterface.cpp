@@ -1,6 +1,5 @@
 #include "SerialBLEInterface.h"
 #include "esp_mac.h"
-#include "esp_gap_ble_api.h"
 
 // See the following for generating UUIDs:
 // https://www.uuidgenerator.net/
@@ -29,12 +28,9 @@ void SerialBLEInterface::begin(const char* prefix, char* name, uint32_t pin_code
   BLEDevice::setSecurityCallbacks(this);
   BLEDevice::setMTU(MAX_FRAME_SIZE);
 
-  BLESecurity sec;
+  BLESecurity  sec;
   sec.setStaticPIN(pin_code);
   sec.setAuthenticationMode(ESP_LE_AUTH_REQ_SC_MITM_BOND);
-  sec.setInitEncryptionKey(ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK);
-  sec.setRespEncryptionKey(ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK);
-  sec.setKeySize(16);
 
   //BLEDevice::setPower(ESP_PWR_LVL_N8);
 
@@ -48,30 +44,13 @@ void SerialBLEInterface::begin(const char* prefix, char* name, uint32_t pin_code
   // Create a BLE Characteristic
   pTxCharacteristic = pService->createCharacteristic(CHARACTERISTIC_UUID_TX, BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY);
   pTxCharacteristic->setAccessPermissions(ESP_GATT_PERM_READ_ENC_MITM);
-  BLE2902* p2902 = new BLE2902();
-  p2902->setAccessPermissions(ESP_GATT_PERM_READ | ESP_GATT_PERM_WRITE_ENC_MITM);
-  pTxCharacteristic->addDescriptor(p2902);
+  pTxCharacteristic->addDescriptor(new BLE2902());
 
   BLECharacteristic * pRxCharacteristic = pService->createCharacteristic(CHARACTERISTIC_UUID_RX, BLECharacteristic::PROPERTY_WRITE);
   pRxCharacteristic->setAccessPermissions(ESP_GATT_PERM_WRITE_ENC_MITM);
   pRxCharacteristic->setCallbacks(this);
 
   pServer->getAdvertising()->addServiceUUID(SERVICE_UUID);
-}
-
-void SerialBLEInterface::clearAllBonds() {
-  int dev_num = esp_ble_get_bond_device_num();
-  if (dev_num > 0) {
-    esp_ble_bond_dev_t *dev_list = (esp_ble_bond_dev_t *)malloc(sizeof(esp_ble_bond_dev_t) * dev_num);
-    if (dev_list) {
-      if (esp_ble_get_bond_device_list(&dev_num, dev_list) == ESP_OK) {
-        for (int i = 0; i < dev_num; i++) {
-          esp_ble_remove_bond_device(dev_list[i].bd_addr);
-        }
-      }
-      free(dev_list);
-    }
-  }
 }
 
 // -------- BLESecurityCallbacks methods
@@ -154,8 +133,6 @@ void SerialBLEInterface::onWrite(BLECharacteristic* pCharacteristic, esp_ble_gat
 void SerialBLEInterface::clearBuffers() {
   xQueueReset(recv_queue);
   send_queue_len = 0;
-  send_queue_head = 0;
-  send_queue_tail = 0;
 }
 
 void SerialBLEInterface::enable() { 
@@ -200,9 +177,8 @@ size_t SerialBLEInterface::writeFrame(const uint8_t src[], size_t len) {
       return 0;
     }
 
-    send_queue[send_queue_tail].len = len;  // O(1) enqueue into circular buffer
-    memcpy(send_queue[send_queue_tail].buf, src, len);
-    send_queue_tail = (send_queue_tail + 1) % FRAME_QUEUE_SIZE;
+    send_queue[send_queue_len].len = len;  // add to send queue
+    memcpy(send_queue[send_queue_len].buf, src, len);
     send_queue_len++;
 
     return len;
@@ -210,11 +186,7 @@ size_t SerialBLEInterface::writeFrame(const uint8_t src[], size_t len) {
   return 0;
 }
 
-#if defined(NM_EPD_420_BW)
-#define  BLE_WRITE_MIN_INTERVAL   20   // Fast notification throughput for companion app sync
-#else
 #define  BLE_WRITE_MIN_INTERVAL   60
-#endif
 
 bool SerialBLEInterface::isWriteBusy() const {
   return millis() < _last_write + BLE_WRITE_MIN_INTERVAL;   // still too soon to start another write?
@@ -225,13 +197,15 @@ size_t SerialBLEInterface::checkRecvFrame(uint8_t dest[]) {
     && millis() >= _last_write + BLE_WRITE_MIN_INTERVAL    // space the writes apart
   ) {
     _last_write = millis();
-    pTxCharacteristic->setValue(send_queue[send_queue_head].buf, send_queue[send_queue_head].len);
+    pTxCharacteristic->setValue(send_queue[0].buf, send_queue[0].len);
     pTxCharacteristic->notify();
 
-    BLE_DEBUG_PRINTLN("writeBytes: sz=%d, hdr=%d", (uint32_t)send_queue[send_queue_head].len, (uint32_t) send_queue[send_queue_head].buf[0]);
+    BLE_DEBUG_PRINTLN("writeBytes: sz=%d, hdr=%d", (uint32_t)send_queue[0].len, (uint32_t) send_queue[0].buf[0]);
 
-    send_queue_head = (send_queue_head + 1) % FRAME_QUEUE_SIZE; // O(1) dequeue
     send_queue_len--;
+    for (int i = 0; i < send_queue_len; i++) {   // delete top item from queue
+      send_queue[i] = send_queue[i + 1];
+    }
   }
 
   Frame frame;

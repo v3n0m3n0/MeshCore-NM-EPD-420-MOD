@@ -4,13 +4,6 @@
 #ifdef ENABLE_WIFI_INTERFACE
 #include <WiFi.h>
 #endif
-#if defined(ESP32)
-#include "esp_heap_caps.h"
-#if defined(BLE_PIN_CODE)
-#include "esp_gap_ble_api.h"
-#include <helpers/esp32/SerialBLEInterface.h>
-#endif
-#endif
 #include <Mesh.h>
 
 #define CMD_APP_START                 1
@@ -209,6 +202,7 @@ void MyMesh::updateContactFromFrame(ContactInfo &contact, uint32_t& last_mod, co
   memcpy(contact.out_path, &frame[i], MAX_PATH_SIZE);
   i += MAX_PATH_SIZE;
   memcpy(contact.name, &frame[i], 32);
+  contact.name[sizeof(contact.name) - 1] = 0;   // the app is not trusted to NUL-terminate
   i += 32;
   memcpy(&contact.last_advert_timestamp, &frame[i], 4);
   i += 4;
@@ -229,42 +223,38 @@ bool MyMesh::Frame::isChannelMsg() const {
 }
 
 void MyMesh::addToOfflineQueue(const uint8_t frame[], int len) {
-  if (!offline_queue) return;
   if (offline_queue_len >= OFFLINE_QUEUE_SIZE) {
     MESH_DEBUG_PRINTLN("WARN: offline_queue is full!");
     int pos = 0;
     while (pos < offline_queue_len) {
-      int phys_pos = (offline_queue_head + pos) % OFFLINE_QUEUE_SIZE;
-      if (offline_queue[phys_pos].isChannelMsg()) {
+      if (offline_queue[pos].isChannelMsg()) {
         for (int i = pos; i < offline_queue_len - 1; i++) { // delete oldest channel msg from queue
-          int dst_idx = (offline_queue_head + i) % OFFLINE_QUEUE_SIZE;
-          int src_idx = (offline_queue_head + i + 1) % OFFLINE_QUEUE_SIZE;
-          offline_queue[dst_idx] = offline_queue[src_idx];
+          offline_queue[i] = offline_queue[i + 1];
         }
         MESH_DEBUG_PRINTLN("INFO: removed oldest channel message from queue.");
-        int last_idx = (offline_queue_head + offline_queue_len - 1) % OFFLINE_QUEUE_SIZE;
-        offline_queue[last_idx].len = len;
-        memcpy(offline_queue[last_idx].buf, frame, len);
+        offline_queue[offline_queue_len - 1].len = len;
+        memcpy(offline_queue[offline_queue_len - 1].buf, frame, len);
         return;
       }
       pos++;
     }
     MESH_DEBUG_PRINTLN("INFO: no channel messages to remove from queue.");
   } else {
-    int tail_idx = (offline_queue_head + offline_queue_len) % OFFLINE_QUEUE_SIZE;
-    offline_queue[tail_idx].len = len;
-    memcpy(offline_queue[tail_idx].buf, frame, len);
+    offline_queue[offline_queue_len].len = len;
+    memcpy(offline_queue[offline_queue_len].buf, frame, len);
     offline_queue_len++;
   }
 }
 
 int MyMesh::getFromOfflineQueue(uint8_t frame[]) {
-  if (offline_queue && offline_queue_len > 0) { // check offline queue
-    size_t len = offline_queue[offline_queue_head].len; // O(1) take from head of circular queue
-    memcpy(frame, offline_queue[offline_queue_head].buf, len);
+  if (offline_queue_len > 0) {         // check offline queue
+    size_t len = offline_queue[0].len; // take from top of queue
+    memcpy(frame, offline_queue[0].buf, len);
 
-    offline_queue_head = (offline_queue_head + 1) % OFFLINE_QUEUE_SIZE;
     offline_queue_len--;
+    for (int i = 0; i < offline_queue_len; i++) { // delete top item from queue
+      offline_queue[i] = offline_queue[i + 1];
+    }
     return len;
   }
   return 0; // queue is empty
@@ -300,9 +290,6 @@ uint8_t MyMesh::getExtraAckTransmitCount() const {
 }
 
 void MyMesh::logRxRaw(float snr, float rssi, const uint8_t raw[], int len) {
-#ifdef NM_EPD_420_BW
-  sd_logger.pushFrame(NMEPD420SDLogger::RfDir::RX_RAW, raw, len, rssi, snr, getRTCClock()->getCurrentTime());
-#endif
   if (_serial->isConnected() && len + 3 <= MAX_FRAME_SIZE) {
     int i = 0;
     out_frame[i++] = PUSH_CODE_LOG_RX_DATA;
@@ -355,7 +342,7 @@ uint8_t MyMesh::getAutoAddMaxHops() const {
 
 void MyMesh::onContactOverwrite(const uint8_t* pub_key) {
     _store->deleteBlobByKey(pub_key, PUB_KEY_SIZE); // delete from storage
-  if (_serial->isConnected()) {
+  if (_serial && _serial->isConnected()) {
     out_frame[0] = PUSH_CODE_CONTACT_DELETED;
     memcpy(&out_frame[1], pub_key, PUB_KEY_SIZE);
     _serial->writeFrame(out_frame, 1 + PUB_KEY_SIZE);
@@ -363,7 +350,7 @@ void MyMesh::onContactOverwrite(const uint8_t* pub_key) {
 }
 
 void MyMesh::onContactsFull() {
-  if (_serial->isConnected()) {
+  if (_serial && _serial->isConnected()) {
     out_frame[0] = PUSH_CODE_CONTACTS_FULL;
     _serial->writeFrame(out_frame, 1);
   }
@@ -404,20 +391,6 @@ void MyMesh::onDiscoveredContact(ContactInfo &contact, bool is_new, uint8_t path
   if (_listener) _listener->onDiscoveredContact(contact, is_new, path_len, path);
 
   if (!is_new) dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY); // only schedule lazy write for contacts that are in contacts[]
-}
-
-static int sort_by_recent(const void *a, const void *b) {
-  return ((AdvertPath *) b)->recv_timestamp - ((AdvertPath *) a)->recv_timestamp;
-}
-
-int MyMesh::getRecentlyHeard(AdvertPath dest[], int max_num) {
-  if (max_num > ADVERT_PATH_TABLE_SIZE) max_num = ADVERT_PATH_TABLE_SIZE;
-  qsort(advert_paths, ADVERT_PATH_TABLE_SIZE, sizeof(advert_paths[0]), sort_by_recent);
-
-  for (int i = 0; i < max_num; i++) {
-    dest[i] = advert_paths[i];
-  }
-  return max_num;
 }
 
 void MyMesh::onContactPathUpdated(const ContactInfo &contact) {
@@ -918,8 +891,6 @@ MyMesh::MyMesh(mesh::Radio &radio, mesh::RNG &rng, mesh::RTCClock &rtc, SimpleMe
   _cli_rescue = false;
   cli_command[0] = 0;
   offline_queue_len = 0;
-  offline_queue_head = 0;
-  offline_queue = NULL;
   app_target_ver = 0;
   clearPendingReqs();
   next_ack_idx = 0;
@@ -959,17 +930,6 @@ MyMesh::MyMesh(mesh::Radio &radio, mesh::RNG &rng, mesh::RTCClock &rtc, SimpleMe
 }
 
 void MyMesh::begin() {
-  if (!offline_queue) {
-#if defined(ESP32)
-    offline_queue = static_cast<Frame*>(heap_caps_malloc(OFFLINE_QUEUE_SIZE * sizeof(Frame), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (!offline_queue) {
-      offline_queue = static_cast<Frame*>(malloc(OFFLINE_QUEUE_SIZE * sizeof(Frame)));
-    }
-#else
-    offline_queue = new Frame[OFFLINE_QUEUE_SIZE];
-#endif
-  }
-
   BaseChatMesh::begin();
 
   if (!_store->loadMainIdentity(self_id)) {
@@ -1020,6 +980,8 @@ void MyMesh::begin() {
   _prefs.tx_power_dbm = constrain(_prefs.tx_power_dbm, -9, MAX_LORA_TX_POWER);
   _prefs.gps_enabled = constrain(_prefs.gps_enabled, 0, 1);  // Ensure boolean 0 or 1
   _prefs.gps_interval = constrain(_prefs.gps_interval, 0, 86400);  // Max 24 hours
+  _prefs.adc_multiplier = constrain(_prefs.adc_multiplier, 0.0f, 10.0f);
+  if (!board.setAdcMultiplier(_prefs.adc_multiplier)) _prefs.adc_multiplier = 0.0f;
 
   _active_ble_pin = _prefs.ble_pin;
 
@@ -1202,7 +1164,9 @@ void MyMesh::handleCmdFrame(size_t len) {
                         ? ERR_CODE_NOT_FOUND
                         : ERR_CODE_UNSUPPORTED_CMD); // unknown recipient, or unsupported TXT_TYPE_*
     }
-  } else if (cmd_frame[0] == CMD_SEND_CHANNEL_TXT_MSG) { // send GroupChannel text msg
+  } else if (cmd_frame[0] == CMD_SEND_CHANNEL_TXT_MSG && len >= 7) { // send GroupChannel text msg
+    // 7 = code, txt_type, channel_idx and the 4 byte timestamp; the text may be empty.
+    // Without this the text length below is computed as len - 7 and turns negative.
     int i = 1;
     uint8_t txt_type = cmd_frame[i++]; // should be TXT_TYPE_PLAIN
     uint8_t channel_idx = cmd_frame[i++];
@@ -1994,9 +1958,6 @@ void MyMesh::handleCmdFrame(size_t len) {
       MESH_DEBUG_PRINTLN("Factory reset: disabling serial interface to prevent reconnects (BLE/WiFi)");
       _serial->disable(); // Phone app disconnects before we can send OK frame so it's safe here
     }
-#if defined(ESP32) && defined(BLE_PIN_CODE)
-    SerialBLEInterface::clearAllBonds();
-#endif
     bool success = _store->formatFileSystem();
     if (success) {
       writeOKFrame();
@@ -2121,6 +2082,11 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
     return true;
   }
 
+  if (_prefs.getGpsPrefs()->handleCommand(command, sensors, reply)) {
+    if (_prefs.getGpsPrefs()->isDirty()) { savePrefs(); }
+    return true;
+  }
+
   // hook for variant-specific CLI processing
   if (board.handleCommand(command, sender_timestamp, reply)) {
     if (_prefs.isDirty()) { savePrefs(); }
@@ -2128,26 +2094,11 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
   }
 
   if (strcmp(command, "reboot") == 0) {
-    if (dirty_contacts_expiry) {
-      saveContacts();
-    }
     board.reboot(); // doesn't return
     return true;
   }
 
   if (strcmp(command, "poweroff") == 0 || strcmp(command, "shutdown") == 0) {
-    if (dirty_contacts_expiry) {
-      saveContacts();
-    }
-#if defined(DISPLAY_CLASS) && defined(NM_EPD_420_BW)
-    display.startFrame();
-    display.setTextSize(1);
-    display.setColor(UIColor::warning_txt);
-    display.drawTextCentered(display.width() / 2, display.height() / 2 - 8, "hibernating...");
-    display.setColor(UIColor::secondary_txt);
-    display.drawTextCentered(display.width() / 2, display.height() / 2 + 8, "Press BOOT to wake");
-    display.endFrame();
-#endif
     board.powerOff(); // doesn't return
     return true;
   }
@@ -2167,11 +2118,51 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
     return true;
   }
 
+#ifdef PIN_BUZZER
+  if (strcmp(command, "get buzzer") == 0) {
+    sprintf(reply, "> %s", _prefs.buzzer_quiet ? "off" : "on");
+    return true;
+  }
+  if (memcmp(command, "set buzzer ", 11) == 0) {
+    if (strcmp(&command[11], "on") == 0 || strcmp(&command[11], "off") == 0) {
+      _prefs.buzzer_quiet = strcmp(&command[11], "off") == 0;
+      savePrefs();
+      strcpy(reply, "OK");
+    } else {
+      strcpy(reply, "Error: state must be on or off");
+    }
+    return true;
+  }
+#endif
+
   if (memcmp(command, "set pin ", 8) == 0) {
     _prefs.ble_pin = atoi(&command[8]);
-    _active_ble_pin = _prefs.ble_pin;
     savePrefs();
     sprintf(reply, "> pin is now %06d", _prefs.ble_pin);
+    return true;
+  }
+  if (strcmp(command, "set ble.name") == 0) {
+    _prefs.ble_name[0] = 0;
+    savePrefs();
+    sprintf(reply, "> BLE name reset to %s%s (reboot to apply)", BLE_NAME_PREFIX, _prefs.node_name);
+    return true;
+  }
+  if (memcmp(command, "set ble.name ", 13) == 0) {
+    if (AdvertDataParser::isValidName(&command[13])) {
+      StrHelper::strncpy(_prefs.ble_name, &command[13], sizeof(_prefs.ble_name));
+      savePrefs();
+      sprintf(reply, "> BLE name is now %s (reboot to apply)", _prefs.ble_name);
+    } else {
+      strcpy(reply, "Error, bad chars");
+    }
+    return true;
+  }
+  if (strcmp(command, "get ble.name") == 0) {
+    if (_prefs.ble_name[0]) {
+      sprintf(reply, "> %s", _prefs.ble_name);
+    } else {
+      sprintf(reply, "> %s%s", BLE_NAME_PREFIX, _prefs.node_name);
+    }
     return true;
   }
 
@@ -2237,12 +2228,40 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
     return true;
   }
 
+  if (memcmp(command, "set adc.multiplier ", 19) == 0) {   // same as CommonCLI
+    float mult = atof(&command[19]);
+    if (mult < 0.0f || mult > 10.0f) {
+      strcpy(reply, "Error, must be from 0 to 10");
+    } else if (board.setAdcMultiplier(mult)) {
+      _prefs.adc_multiplier = mult;
+      savePrefs();
+      if (mult == 0.0f) {
+        strcpy(reply, "OK - using default board multiplier");
+      } else {
+        sprintf(reply, "OK - multiplier set to %.3f", mult);
+      }
+    } else {
+      strcpy(reply, "Error: unsupported");
+    }
+    return true;
+  }
+  if (strcmp(command, "get adc.multiplier") == 0) {
+    float mult = board.getAdcMultiplier();
+    if (mult == 0.0f) {
+      strcpy(reply, "Error: unsupported");
+    } else {
+      sprintf(reply, "> %.3f", mult);
+    }
+    return true;
+  }
+
   if (strcmp(command, "get tz.offset") == 0) {
-    sprintf(reply, "> %d", _prefs.tz_offset);
+    float q = _prefs.tz_offset * 4;
+    sprintf(reply, (q == (int)q && ((int)q & 1)) ? "> %.2f" : "> %.1f", _prefs.tz_offset);
     return true;
   }
   if (memcmp(command, "set tz.offset ", 14) == 0) {
-    int8_t tz = atof(&command[14]);
+    float tz = atof(&command[14]);
     if (tz < -12 || tz > 14) {
       strcpy(reply, "Error, must be from -12 to +14");
     } else {
@@ -2252,6 +2271,120 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
     }
     return true;
   }
+#ifdef DISPLAY_CLASS
+  if (memcmp(command, "set ui.show_clock", 17) == 0) {
+    _prefs.ui_show_clock = atoi(&command[17]) ? 1 : 0;
+    savePrefs();
+    sprintf(reply, "> now %d", _prefs.ui_show_clock);
+    return true;
+  }
+  if (memcmp(command, "set ui.auto_off_delay", 21) == 0) {
+    _prefs.ui_auto_off_delay = atoi(&command[21]);
+    savePrefs();
+    sprintf(reply, "> now %d seconds", _prefs.ui_auto_off_delay);
+    return true;
+  }
+  if (memcmp(command, "set ui.backlight_delay", 22) == 0) {
+    _prefs.ui_backlight_delay = atoi(&command[22]);
+    savePrefs();
+    if (_prefs.ui_backlight_delay >= 0)    
+      sprintf(reply, "> now %d seconds", _prefs.ui_backlight_delay);
+    else if (_prefs.ui_backlight_delay == -1)
+      sprintf(reply, "> now always on (-1)");
+    else
+      sprintf(reply, "> now disabled (<-1)");
+    return true;
+  }
+  if (memcmp(command, "set ui.backlight_on_keys", 24) == 0) {
+    _prefs.ui_backlight_on_keys = atoi(&command[24]);
+    savePrefs();
+    sprintf(reply, "> now %d", _prefs.ui_backlight_on_keys);
+    return true;
+  }
+  if (memcmp(command, "set ui.backlight_on_msgs", 24) == 0) {
+    _prefs.ui_backlight_on_msgs = atoi(&command[24]);
+    savePrefs();
+    sprintf(reply, "> now %d", _prefs.ui_backlight_on_msgs);
+    return true;
+  }
+  if (memcmp(command, "set ui.auto_off_blank", 21) == 0) {
+    _prefs.ui_auto_off_blank = atoi(&command[21]);
+    savePrefs();
+    sprintf(reply, "> now %d", _prefs.ui_auto_off_blank);
+    return true;
+  }
+  if (memcmp(command, "set ui.auto_off_keep_msgs", 25) == 0) {
+    _prefs.ui_auto_off_keep_msgs = atoi(&command[25]);
+    savePrefs();
+    sprintf(reply, "> now %d", _prefs.ui_auto_off_keep_msgs);
+    return true;
+  }
+  if (memcmp(command, "set ui.max_partial", 18) == 0) {
+    _prefs.ui_max_partial = atoi(&command[18]);
+    savePrefs();
+    sprintf(reply, "> now %d (applied at next screen wakeup)", _prefs.ui_max_partial);
+    return true;
+  }
+  if (memcmp(command, "set ui.nd_name", 14) == 0) {
+    _prefs.ui_nd_name = atoi(&command[14]);
+    savePrefs();
+    sprintf(reply, "> ui.nd_name is now %d", _prefs.ui_nd_name);
+    return true;
+  }
+  if (memcmp(command, "set ui.gps_action", 17) == 0) {
+    const char* v = &command[17];
+    while (*v == ' ') v++;
+    _prefs.ui_gps_action = (memcmp(v, "once", 4) == 0 || memcmp(v, "trigger", 7) == 0 || *v == '1') ? 1 : 0;   // anything else: toggle
+    savePrefs();
+    sprintf(reply, "> now %s", _prefs.ui_gps_action ? "once" : "toggle");
+    return true;
+  }
+  if (memcmp(command, "get ui.gps_action", 17) == 0) {
+    sprintf(reply, "> %s", _prefs.ui_gps_action ? "once" : "toggle");
+    return true;
+  }
+  if (memcmp(command, "get ui.show_clock", 17) == 0) {
+    sprintf(reply, "> %d", _prefs.ui_show_clock);
+    return true;
+  }
+  if (memcmp(command, "get ui.auto_off_delay", 21) == 0) {
+    sprintf(reply, "> %d seconds", _prefs.ui_auto_off_delay);
+    return true;
+  }
+  if (memcmp(command, "get ui.backlight_delay", 22) == 0) {
+    if (_prefs.ui_backlight_delay >= 0)    
+      sprintf(reply, "> %d seconds", _prefs.ui_backlight_delay);
+    else if (_prefs.ui_backlight_delay == -1)
+      sprintf(reply, "> always on (-1)");
+    else
+      sprintf(reply, "> disabled (<-1)");
+    return true;
+  }
+  if (memcmp(command, "get ui.backlight_on_keys", 24) == 0) {
+    sprintf(reply, "> %d", _prefs.ui_backlight_on_keys);
+    return true;
+  }
+  if (memcmp(command, "get ui.backlight_on_msgs", 24) == 0) {
+    sprintf(reply, "> %d", _prefs.ui_backlight_on_msgs);
+    return true;
+  }
+  if (memcmp(command, "get ui.auto_off_blank", 21) == 0) {
+    sprintf(reply, "> %d", _prefs.ui_auto_off_blank);
+    return true;
+  }
+  if (memcmp(command, "get ui.auto_off_keep_msgs", 25) == 0) {
+    sprintf(reply, "> %d", _prefs.ui_auto_off_keep_msgs);
+    return true;
+  }
+  if (memcmp(command, "get ui.max_partial", 18) == 0) {
+    sprintf(reply, "> %d", _prefs.ui_max_partial);
+    return true;
+  }
+  if (memcmp(command, "get ui.nd_name", 14) == 0) {
+    sprintf(reply, "> %d", _prefs.ui_nd_name);
+    return true;
+  }
+#endif
 
   return false;  // not handled
 }
@@ -2286,9 +2419,6 @@ void MyMesh::checkCLIRescueCmd() {
       // command was handled, print reply output
       Serial.print("  "); Serial.print(reply_buf); Serial.println();
     } else if (strcmp(cli_command, "rebuild") == 0) {
-#if defined(ESP32) && defined(BLE_PIN_CODE)
-      SerialBLEInterface::clearAllBonds();
-#endif
       bool success = _store->formatFileSystem();
       if (success) {
         _store->saveMainIdentity(self_id);
@@ -2300,9 +2430,6 @@ void MyMesh::checkCLIRescueCmd() {
         Serial.println("  Error: erase failed");
       }
     } else if (strcmp(cli_command, "erase") == 0) {
-#if defined(ESP32) && defined(BLE_PIN_CODE)
-      SerialBLEInterface::clearAllBonds();
-#endif
       bool success = _store->formatFileSystem();
       if (success) {
         Serial.println("  > erase done");
@@ -2482,21 +2609,6 @@ void MyMesh::loop() {
   if (dirty_contacts_expiry && millisHasNowPassed(dirty_contacts_expiry)) {
     saveContacts();
     dirty_contacts_expiry = 0;
-  }
-}
-
-bool MyMesh::advert() {
-  mesh::Packet* pkt;
-  if (_prefs.advert_loc_policy == ADVERT_LOC_NONE) {
-    pkt = createSelfAdvert(_prefs.node_name);
-  } else {
-    pkt = createSelfAdvert(_prefs.node_name, sensors.node_lat, sensors.node_lon);
-  }
-  if (pkt) {
-    sendZeroHop(pkt);
-    return true;
-  } else {
-    return false;
   }
 }
 
