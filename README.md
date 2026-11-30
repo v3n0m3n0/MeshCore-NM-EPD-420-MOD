@@ -3,11 +3,10 @@
 [![Build RockBase NM-EPD-420 MOD](https://github.com/v3n0m3n0/MeshCore-NM-EPD-420-MOD/actions/workflows/nm-epd-420-build.yml/badge.svg)](https://github.com/v3n0m3n0/MeshCore-NM-EPD-420-MOD/actions/workflows/nm-epd-420-build.yml)
 [![Run Unit Tests](https://github.com/v3n0m3n0/MeshCore-NM-EPD-420-MOD/actions/workflows/run-unit-tests.yml/badge.svg)](https://github.com/v3n0m3n0/MeshCore-NM-EPD-420-MOD/actions/workflows/run-unit-tests.yml)
 [![Latest Release](https://img.shields.io/github/v/release/v3n0m3n0/MeshCore-NM-EPD-420-MOD?include_prereleases&label=release)](https://github.com/v3n0m3n0/MeshCore-NM-EPD-420-MOD/releases)
-[![Upstream Base](https://img.shields.io/badge/MeshCore%20Base-v1.18.0%20(proto%20v14)-blue)](https://github.com/meshcore-dev/MeshCore)
+[![Upstream](https://img.shields.io/badge/Upstream-MeshCore%20dev-blue)](https://github.com/meshcore-dev/MeshCore/tree/dev)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](license.txt)
 
-> **RockBase NM-EPD-420 MOD (`v1.18.0-mod-rev0.4`)**  
-> Hardware-verified, path-anonymized firmware modification of **MeshCore `dev` (`779d916`)** for the **RockBase NM-EPD-420-BW** board (ESP32-S3R8, 16 MB Flash, 8 MB Octal PSRAM, 4.2" 400x300 B/W E-Paper SSD1683, Semtech SX1262 TCXO LoRa, AHT20, microSD), compiled into standalone single-file `0x0` images for **all 5 MeshCore roles**.
+Multi-role [MeshCore](https://github.com/meshcore-dev/MeshCore) firmware modification for the **RockBase NM-EPD-420-BW** board (ESP32-S3R8, 4.2" E-Paper, SX1262 LoRa). Builds unified `0x0` flash images for all 5 MeshCore roles with minimal board-specific patches.
 
 ---
 
