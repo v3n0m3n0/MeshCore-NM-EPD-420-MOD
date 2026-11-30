@@ -19,7 +19,16 @@ runs:
     - name: Install PlatformIO
       shell: bash
       run: |
-        pip install --upgrade platformio
+        for attempt in 1 2 3; do
+          if pip install --upgrade platformio; then
+            exit 0
+          fi
+          if [[ "$attempt" -lt 3 ]]; then
+            echo "PlatformIO installation failed (attempt $attempt/3); retrying in 10 seconds."
+            sleep 10
+          fi
+        done
+        exit 1
 
     # a git tag of "room-server-v1.2.3" should set "v1.2.3" as GIT_TAG_VERSION
     - name: Extract Version from Git Tag
