@@ -1,6 +1,6 @@
 # Parameterized PowerShell build and release script for RockBase NM-EPD-420 MOD (RockBase NM-EPD-420-BW)
 param(
-    [string]$Version = "v1.18.0-mod-rev0.3",
+    [string]$Version = "v1.18.0-mod-rev0.4",
     [switch]$Clean
 )
 

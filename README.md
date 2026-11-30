@@ -6,22 +6,20 @@
 [![Upstream Base](https://img.shields.io/badge/MeshCore%20Base-v1.18.0%20(proto%20v14)-blue)](https://github.com/meshcore-dev/MeshCore)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](license.txt)
 
-> **RockBase NM-EPD-420 MOD (`v1.18.0-mod-rev0.3`)**  
-> Hardware-verified, path-anonymized firmware modification of **MeshCore v1.18.0** for the **RockBase NM-EPD-420-BW** board (ESP32-S3R8, 16 MB Flash, 8 MB Octal PSRAM, 4.2" 400x300 B/W E-Paper SSD1683, Semtech SX1262 TCXO LoRa, AHT20, microSD), compiled into standalone single-file `0x0` images for **all 5 MeshCore roles**.
+> **RockBase NM-EPD-420 MOD (`v1.18.0-mod-rev0.4`)**  
+> Hardware-verified, path-anonymized firmware modification of **MeshCore `dev` (`779d916`)** for the **RockBase NM-EPD-420-BW** board (ESP32-S3R8, 16 MB Flash, 8 MB Octal PSRAM, 4.2" 400x300 B/W E-Paper SSD1683, Semtech SX1262 TCXO LoRa, AHT20, microSD), compiled into standalone single-file `0x0` images for **all 5 MeshCore roles**.
 
 ---
 
-## Latest Release: [`v1.18.0-mod-rev0.3`](https://github.com/v3n0m3n0/MeshCore-NM-EPD-420-MOD/releases/tag/v1.18.0-mod-rev0.3)
+## Latest Release: [`v1.18.0-mod-rev0.4`](https://github.com/v3n0m3n0/MeshCore-NM-EPD-420-MOD/releases/tag/v1.18.0-mod-rev0.4)
 
-**[Download `v1.18.0-mod-rev0.3` on GitHub Releases](https://github.com/v3n0m3n0/MeshCore-NM-EPD-420-MOD/releases/latest)** · **[Full Changelog (`RELEASE_NOTES.md`)](RELEASE_NOTES.md)** · **[Checksums (`SHA256SUMS.txt`)](release/SHA256SUMS.txt)** · **[Windows 1-Click Flashers](release/)**
+**[Download `v1.18.0-mod-rev0.4` on GitHub Releases](https://github.com/v3n0m3n0/MeshCore-NM-EPD-420-MOD/releases/latest)** · **[Full Changelog (`RELEASE_NOTES.md`)](RELEASE_NOTES.md)** · **[Checksums (`SHA256SUMS.txt`)](release/SHA256SUMS.txt)** · **[Windows 1-Click Flashers](release/)**
 
-Key improvements introduced in **`v1.18.0-mod-rev0.3`**:
+Key improvements introduced in **`v1.18.0-mod-rev0.4`**:
 
-- **Power Sequencing, Deep-Sleep ESD Isolation & WFI Sleep:** Ordered `SX126X_POWER_EN` (`IO47`) + Deep-Sleep SPI isolation (`SCLK`/`MOSI`/`RESET` -> `INPUT`, `NSS` latched `LOW`), interruptible `20 ms` WFI idle sleep replacing OPI-PSRAM light-sleep lockups, `USB_SERIAL_JTAG` SOF host detection (`isUsbPowered()`), `160 MHz` default CPU clock, and silent `GxEPD2` init.
-- **Non-Blocking Battery ADC & AHT20 State Machines:** Asynchronous `BattAdcState` pipeline + live `setAdcMultiplier()` calibration and `45 s` `AHT20` background I2C state machine keeping `TEMP_CTL` (`IO40`) stably powered in active mode.
-- **Thread-Safe RadioLib Driver & `crc_err` / `spi_err` Split:** ESP32 `portMUX_TYPE` spinlocks protecting `state` / `DIO1` ISR transitions, hardened `CustomSX1262Wrapper::setParams()` RX transitions (`SX126X_REGISTER_PATCH=1`), and separated LoRa CRC vs SPI fault counters (`StatsFormatHelper`).
-- **Cross-Role `RF HEALTH` Screen & microSD Libpcap Logger:** Shared `RF HEALTH` E-Paper diagnostic view (`Companion`, `Repeater`, `Room Server`) paired with `NMEPD420SDLogger` capturing `/mesh_capture.pcap` (`DLT_USER0=147`) and `/mesh_rf.log`, `sd *` CLI commands (`Repeater`/`Room Server`), and `Enter` mount retry (`Companion`).
-- **Host Interface & Build Hardening:** Repeater/Room Server USB CDC post-flash re-latch delay and 64-byte ZLP padding for Windows `usbser.sys`, `KissModem` startup radio macro synchronization, and verified `0`-leak prefix-mapped binaries across all 5 roles.
+- **Upstream `dev` (`779d916`) + 5 PRs (`#3999`, `#3952`, `#3848`, `#3990`, `#3916`):** Synced with upstream MeshCore `dev`, adding `CompanionNodePrefs`, `adc.multiplier` CLI calibration, customizable `ble.name`, `mDNS` support, `* sec patch` CLI improvements, and `Packet::writeTo()` fixes.
+- **`companion-new` & `server` UI Integration:** Migrated Companion Radio E-Paper UI hooks (`RF HEALTH`, `Unread`, `DISCOVERY`, `SHUTDOWN`, `Enter` microSD retry, double-click full refresh) to `companion-new` and `server` UI with a minimal upstream diff footprint.
+- **Preserved `-MOD` Hardware Foundation:** Retains Core 0 async E-Paper rendering, 256-frame Octal PSRAM queue, `portMUX_TYPE` RadioLib ISR spinlocks, `SX126X_POWER_EN` deep-sleep isolation, WFI idle sleep, USB CDC ZLP guard, and FAT32 microSD Libpcap logging.
 
 ---
 
@@ -31,11 +29,11 @@ All 5 roles share the unified board hardware abstraction (`NMEPD420Board`, `NMEP
 
 | Role | Unified Binary (`0x0`) | Size | Interfaces | Key Features |
 | --- | --- | :---: | --- | --- |
-| **Companion Radio BLE** | [`MeshCore-NM-EPD-420-BW-companion_radio_ble-v1.18.0-mod-rev0.3.bin`](release/MeshCore-NM-EPD-420-BW-companion_radio_ble-v1.18.0-mod-rev0.3.bin)<br>*(alias: [`MeshCore-NM-EPD-420-BW-v1.18.0-mod-rev0.3.bin`](release/MeshCore-NM-EPD-420-BW-v1.18.0-mod-rev0.3.bin))* | ~2.01 MB | BLE, WiFi, USB Serial | Mobile app connectivity, `CMD_RUN_CLI_COMMAND`, `RF HEALTH` E-Paper telemetry, optional FAT32 microSD Libpcap (`DLT_USER0=147`) RX logger, `HomePage::DISCOVERY`, Core 0 Async E-Paper, 256-msg Octal PSRAM queue, AHT20 + LiPo ADC, 5s `USER` bond wipe |
-| **Companion Radio USB** | [`MeshCore-NM-EPD-420-BW-companion_radio_usb-v1.18.0-mod-rev0.3.bin`](release/MeshCore-NM-EPD-420-BW-companion_radio_usb-v1.18.0-mod-rev0.3.bin) | ~1.46 MB | USB CDC Serial | Desktop / Web client companion (`app.meshcore.nz` / Python / NodeJS), `RF HEALTH` E-Paper page, optional microSD Libpcap RX logger, Core 0 Async E-Paper, 256-msg PSRAM queue, AHT20 + LiPo ADC |
-| **Repeater** | [`MeshCore-NM-EPD-420-BW-repeater-v1.18.0-mod-rev0.3.bin`](release/MeshCore-NM-EPD-420-BW-repeater-v1.18.0-mod-rev0.3.bin) | ~1.61 MB | LoRa, USB CDC CLI | Autonomous mesh relay (`MAX_NEIGHBOURS=50`), status + `RF HEALTH` E-Paper page, optional microSD Libpcap logger + `sd *` CLI, thread-safe RadioLib ISR state, 160 MHz + WFI idle sleep, USB CDC ZLP guard, TCXO SX1262 (+22 dBm) |
-| **Room Server** | [`MeshCore-NM-EPD-420-BW-room_server-v1.18.0-mod-rev0.3.bin`](release/MeshCore-NM-EPD-420-BW-room_server-v1.18.0-mod-rev0.3.bin) | ~1.60 MB | LoRa, USB CDC CLI | Micro-BBS channel/noticeboard server, status + `RF HEALTH` E-Paper page, optional microSD Libpcap logger + `sd *` CLI, thread-safe RadioLib ISR state, 160 MHz + WFI idle sleep, USB CDC ZLP guard, TCXO SX1262 (+22 dBm) |
-| **KISS Modem** | [`MeshCore-NM-EPD-420-BW-kiss_modem-v1.18.0-mod-rev0.3.bin`](release/MeshCore-NM-EPD-420-BW-kiss_modem-v1.18.0-mod-rev0.3.bin) | ~1.35 MB | USB KISS TNC | Headless serial KISS TNC bridge for AX.25, APRS, TCP/IP, or host software, build-macro radio defaults, optional microSD Libpcap RX/TX logging, 160 MHz MCU, shared HSPI microSD isolation |
+| **Companion Radio BLE** | [`MeshCore-NM-EPD-420-BW-companion_radio_ble-v1.18.0-mod-rev0.4.bin`](release/MeshCore-NM-EPD-420-BW-companion_radio_ble-v1.18.0-mod-rev0.4.bin)<br>*(alias: [`MeshCore-NM-EPD-420-BW-v1.18.0-mod-rev0.4.bin`](release/MeshCore-NM-EPD-420-BW-v1.18.0-mod-rev0.4.bin))* | ~2.02 MB | BLE, WiFi, USB Serial | Mobile app connectivity, `ble.name`, `mDNS`, `CMD_RUN_CLI_COMMAND`, `RF HEALTH` E-Paper telemetry, optional FAT32 microSD Libpcap (`DLT_USER0=147`) RX logger, `HomePage::DISCOVERY`, Core 0 Async E-Paper, 256-msg Octal PSRAM queue, AHT20 + LiPo ADC (`adc.multiplier`), 5s `USER` bond wipe |
+| **Companion Radio USB** | [`MeshCore-NM-EPD-420-BW-companion_radio_usb-v1.18.0-mod-rev0.4.bin`](release/MeshCore-NM-EPD-420-BW-companion_radio_usb-v1.18.0-mod-rev0.4.bin) | ~1.48 MB | USB CDC Serial | Desktop / Web client companion (`app.meshcore.nz` / Python / NodeJS), `RF HEALTH` E-Paper page, optional microSD Libpcap RX logger, Core 0 Async E-Paper, 256-msg PSRAM queue, AHT20 + LiPo ADC (`adc.multiplier`) |
+| **Repeater** | [`MeshCore-NM-EPD-420-BW-repeater-v1.18.0-mod-rev0.4.bin`](release/MeshCore-NM-EPD-420-BW-repeater-v1.18.0-mod-rev0.4.bin) | ~1.61 MB | LoRa, USB CDC CLI | Autonomous mesh relay (`MAX_NEIGHBOURS=50`), status + `RF HEALTH` E-Paper page, optional microSD Libpcap logger + `sd *` CLI, thread-safe RadioLib ISR state, 160 MHz + WFI idle sleep, USB CDC ZLP guard, TCXO SX1262 (+22 dBm) |
+| **Room Server** | [`MeshCore-NM-EPD-420-BW-room_server-v1.18.0-mod-rev0.4.bin`](release/MeshCore-NM-EPD-420-BW-room_server-v1.18.0-mod-rev0.4.bin) | ~1.61 MB | LoRa, USB CDC CLI | Micro-BBS channel/noticeboard server, status + `RF HEALTH` E-Paper page, optional microSD Libpcap logger + `sd *` CLI, thread-safe RadioLib ISR state, 160 MHz + WFI idle sleep, USB CDC ZLP guard, TCXO SX1262 (+22 dBm) |
+| **KISS Modem** | [`MeshCore-NM-EPD-420-BW-kiss_modem-v1.18.0-mod-rev0.4.bin`](release/MeshCore-NM-EPD-420-BW-kiss_modem-v1.18.0-mod-rev0.4.bin) | ~1.35 MB | USB KISS TNC | Headless serial KISS TNC bridge for AX.25, APRS, TCP/IP, or host software, build-macro radio defaults, optional microSD Libpcap RX/TX logging, 160 MHz MCU, shared HSPI microSD isolation |
 
 > **Pre-built binaries, flash scripts & checksums:** [`release/`](release/) · [`SHA256SUMS.txt`](release/SHA256SUMS.txt)  
 > **Hardware Deep Dive:** [`README_NM_EPD_420.md`](README_NM_EPD_420.md) · **Full Changelog:** [`RELEASE_NOTES.md`](RELEASE_NOTES.md)
@@ -84,7 +82,7 @@ cd release
 sha256sum -c SHA256SUMS.txt
 
 # Flash any role binary to offset 0x0 (replace COM15 with /dev/ttyACM0 on Linux)
-python -m esptool --port COM15 --baud 921600 --chip esp32s3 --after watchdog-reset write_flash 0x0 MeshCore-NM-EPD-420-BW-companion_radio_ble-v1.18.0-mod-rev0.3.bin
+python -m esptool --port COM15 --baud 921600 --chip esp32s3 --after watchdog-reset write_flash 0x0 MeshCore-NM-EPD-420-BW-companion_radio_ble-v1.18.0-mod-rev0.4.bin
 ```
 
 > [!TIP]
@@ -125,7 +123,7 @@ Repeater/Companion radio airtime budget follows `duty_cycle = 1 / (1 + airtime_f
 set af 9
 ```
 
-*(Note on versioning: In-protocol `FIRMWARE_VERSION` in `MyMesh.h` stays `"v1.18.0"` to maintain strict compatibility with the 20-byte BLE info frame and SplashScreen parser across MeshCore mobile/web clients. Board revision `-mod-rev0.3` tracks the hardware/firmware package release.)*
+*(Note on versioning: In-protocol `FIRMWARE_VERSION` in `MyMesh.h` stays `"v1.18.0"` to maintain strict compatibility with the 20-byte BLE info frame and SplashScreen parser across MeshCore mobile/web clients. Board revision `-mod-rev0.4` tracks the hardware/firmware package release.)*
 
 ---
 
@@ -134,7 +132,7 @@ set af 9
 ### Build All 5 Roles + Verify Anonymization & Checksums
 
 ```powershell
-.\build_and_release.ps1 -Version v1.18.0-mod-rev0.3 -Clean
+.\build_and_release.ps1 -Version v1.18.0-mod-rev0.4 -Clean
 ```
 
 `build_and_release.ps1` compiles all 5 targets, generates unified `0x0` images (`mergebin`), enforces a zero host-path-leak scan across every generated `.bin` (protected via `-fmacro-prefix-map` / `-ffile-prefix-map` in [`variants/nm_epd_420_bw/platformio.ini`](variants/nm_epd_420_bw/platformio.ini)), and writes `release/SHA256SUMS.txt`.

@@ -123,7 +123,7 @@ Buttons & Battery:
 ### Full 5-Role Release Build (Recommended on Windows)
 
 ```powershell
-.\build_and_release.ps1 -Version v1.18.0-mod-rev0.3 -Clean
+.\build_and_release.ps1 -Version v1.18.0-mod-rev0.4 -Clean
 ```
 
 Generates unified `0x0` `.bin` images in [`release/`](release/), checks all outputs for host filesystem path leaks (`-fmacro-prefix-map` / `-ffile-prefix-map`), and updates [`release/SHA256SUMS.txt`](release/SHA256SUMS.txt).

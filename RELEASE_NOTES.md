@@ -6,7 +6,39 @@
 
 ---
 
-## [v1.18.0-mod-rev0.3] — Current Release
+## [v1.18.0-mod-rev0.4] — Current Release
+
+**Base:** Upstream `meshcore-dev/MeshCore` `dev` (`779d916`) + upstream PRs `#3999`, `#3952`, `#3848`, `#3990`, `#3916`  
+**Roles Included:** `companion_radio_ble`, `companion_radio_usb`, `repeater`, `room_server`, `kiss_modem`  
+**Compare:** [`v1.18.0-mod-rev0.3...v1.18.0-mod-rev0.4`](https://github.com/v3n0m3n0/MeshCore-NM-EPD-420-MOD/compare/v1.18.0-mod-rev0.3...v1.18.0-mod-rev0.4)
+
+### Executive Summary
+
+Release **v1.18.0-mod-rev0.4** aligns **RockBase NM-EPD-420 MOD** with upstream `meshcore-dev/MeshCore` `dev` (`779d916`) and 5 targeted upstream PRs (`#3999`, `#3952`, `#3848`, `#3990`, `#3916`), migrates the Companion UI to `companion-new`, integrates `CompanionNodePrefs` (`adc.multiplier`, `ble.name`, `ui.auto.off`), `mDNS` discovery, and `* sec patch` CLI improvements, while preserving all hardware-verified ESP32-S3, E-Paper, RadioLib, and microSD Libpcap `-MOD` features.
+
+> [!IMPORTANT]
+> **Preferences Format Change (`rev0.3` -> `rev0.4`):** Upstream `dev` introduces `CompanionNodePrefs` and updated preference serialization. When upgrading from `v1.18.0-mod-rev0.3`, custom settings such as `adc.multiplier` or `ble.name` may reset to defaults and should be re-verified/re-applied via CLI after flashing.
+
+### Key Changes
+
+* **Upstream `dev` (`779d916`) + 5 Selected PRs:** Merged upstream `dev` and cherry-picked/applied PRs `#3999`, `#3952` (`Packet::writeTo()` / `test_packet`), `#3848` (`mDNS` support), `#3990` (`ble.name` customization), and `#3916` (`* sec patch` CLI / security patch).
+* **Unified `companion-new` & `server` UI Integration:** Migrated Companion Radio UI hooks (`HomeScreen`, `RF HEALTH`, `Unread` pagination, `DISCOVERY`, `SHUTDOWN`, `BOOT`/`USER` double-click full refresh, `Enter` microSD retry) into `src/helpers/ui/companion-new/UITask.cpp` and `src/helpers/ui/server/UITask.cpp` with minimal upstream diff footprint.
+* **Preferences & CLI Alignment (`CompanionNodePrefs`, `CommonCLI`):** Integrated `adc.multiplier` (`get/set adc.multiplier`), `ble.name` (`get/set ble.name`), `ui.auto.off`, and `mDNS` while retaining `NMEPD420Board` non-blocking ADC calibration, `isExternalPowered()` charging indicator, and `sd *` microSD CLI commands on Repeater/Room Server.
+* **RadioLib & HAL Adaptation:** Kept `portMUX_TYPE` ISR critical sections in `RadioLibWrappers`, `CustomSX1262Wrapper::setParams()` safe RX transitions, `n_crc_errors`/`n_spi_errors` gated cleanly under `NM_EPD_420_BW`, and `NMEPD420Board`/`NMEPD420Display` power/sleep sequencing.
+
+### Unified `0x0` Release Artifacts & SHA256 Checksums (`v1.18.0-mod-rev0.4`)
+
+| Role | Binary | Size | SHA256 |
+| --- | --- | :---: | --- |
+| **Companion Radio BLE** | `MeshCore-NM-EPD-420-BW-companion_radio_ble-v1.18.0-mod-rev0.4.bin` *(default alias: `MeshCore-NM-EPD-420-BW-v1.18.0-mod-rev0.4.bin` / `firmware.bin`)* | 2 024 688 B | `3f981e696a00101c394005d30abb4a882306d0da1947b6c024eefa570f3fc226` |
+| **Companion Radio USB** | `MeshCore-NM-EPD-420-BW-companion_radio_usb-v1.18.0-mod-rev0.4.bin` | 1 475 552 B | `04caf8da1f58bd781dff0362221d5caad93c72cf0fdde786ba4451fe11f83f9c` |
+| **Repeater** | `MeshCore-NM-EPD-420-BW-repeater-v1.18.0-mod-rev0.4.bin` | 1 613 568 B | `2fbea40c9e365a847dc765352764b466c8eb1b0f31affaf29d5fd9977c89c710` |
+| **Room Server** | `MeshCore-NM-EPD-420-BW-room_server-v1.18.0-mod-rev0.4.bin` | 1 607 264 B | `47a150bb37e0c3f0d072972bc0cab171f3275fddcda0bfb6c84d5e6bed2666df` |
+| **KISS Modem** | `MeshCore-NM-EPD-420-BW-kiss_modem-v1.18.0-mod-rev0.4.bin` | 1 353 312 B | `759ccdf70072452d45a15818281fea4630ae1781301f19cf94c9851cf70ec124` |
+
+---
+
+## [v1.18.0-mod-rev0.3]
 
 **Base:** Upstream MeshCore v1.18.0 (`81dbae5`, protocol version 14)  
 **Roles Included:** `companion_radio_ble`, `companion_radio_usb`, `repeater`, `room_server`, `kiss_modem`  
