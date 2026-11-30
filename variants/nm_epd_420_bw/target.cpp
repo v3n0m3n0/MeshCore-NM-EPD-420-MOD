@@ -17,6 +17,7 @@ SPIClass& getSharedHspi() { return spi; }
 DISPLAY_CLASS display;
 MomentaryButton boot_btn(PIN_BOOT_BTN, 1000, true);
 MomentaryButton user_btn(PIN_USER_BTN, 1000, true);
+UITask ui_task(&board, &display);
 #endif
 
 bool radio_init() {

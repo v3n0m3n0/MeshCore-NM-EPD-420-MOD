@@ -2,12 +2,17 @@
 #include "target.h"
 #include <Arduino.h>
 #include <helpers/CommonCLI.h>
+#if defined(NM_EPD_420_BW)
+#include <NMEPD420RfHealthUI.h>
+#endif
 
 #ifndef USER_BTN_PRESSED
 #define USER_BTN_PRESSED LOW
 #endif
 
+#ifndef AUTO_OFF_MILLIS
 #define AUTO_OFF_MILLIS      20000  // 20 seconds
+#endif
 #define BOOT_SCREEN_MILLIS   4000   // 4 seconds
 
 #define POWEROFF_DELAY 3000
@@ -38,6 +43,9 @@ void UITask::begin(NodePrefs* node_prefs, const char* build_date, const char* fi
 
 #if defined(PIN_USER_BTN) && defined(DISPLAY_CLASS)
   user_btn.begin();
+#endif
+#if defined(NM_EPD_420_BW)
+  boot_btn.begin();
 #endif
 
   // strip off dash and commit hash by changing dash to null terminator
@@ -93,6 +101,49 @@ long UITask::renderCurrScreen() {
     _display->setCursor((_display->width() - poffWidth) / 2, 48);
     _display->drawTextCentered(_display->width()/2, 48, poweroff_string);
   } else {
+#if defined(NM_EPD_420_BW)
+    if (_page == 1 && _mesh != nullptr) {
+      nmRenderRfHealthView(*_display,
+                           _node_prefs->freq,
+                           _node_prefs->sf,
+                           _node_prefs->airtime_factor,
+                           _mesh->getTotalAirTime(),
+                           _mesh->getReceiveAirTime(),
+                           _mesh->getRemainingTxBudget(),
+                           board.getBattMilliVolts(),
+                           4,
+                           "btn: Main  hold: Off");
+    } else {
+      char sd_buf[32];
+      _display->setCursor(0, 0);
+      _display->setTextSize(1);
+      _display->setColor(UIColor::primary_txt);
+      _display->print(_node_prefs->node_name);
+
+      // freq / sf
+      _display->setCursor(0, 20);
+      sprintf(tmp, "FREQ: %06.3f SF%d", _node_prefs->freq, _node_prefs->sf);
+      _display->print(tmp);
+
+      // bw / cr
+      _display->setCursor(0, 32);
+      sprintf(tmp, "BW: %03.2f CR: %d", _node_prefs->bw, _node_prefs->cr);
+      _display->print(tmp);
+
+      _display->setCursor(0, 46);
+      sprintf(tmp, "BATT: %umV %s", (unsigned)board.getBattMilliVolts(), board.isExternalPowered() ? "USB" : "BAT");
+      _display->print(tmp);
+
+      sd_logger.formatUiSummary(sd_buf, sizeof(sd_buf));
+      _display->setCursor(0, 60);
+      sprintf(tmp, "SD: %s", sd_buf);
+      _display->print(tmp);
+
+      _display->setColor(UIColor::secondary_txt);
+      _display->drawTextCentered(_display->width() / 2, 118, "btn: RF Health");
+    }
+    return 5000;   // calm partial refresh cadence for SSD1683
+#else
     _display->setCursor(0, 0);
     _display->setTextSize(1);
     _display->setColor(UIColor::primary_txt);
@@ -107,11 +158,46 @@ long UITask::renderCurrScreen() {
     _display->setCursor(0, 30);
     sprintf(tmp, "BW: %03.2f CR: %d", _node_prefs->bw, _node_prefs->cr);
     _display->print(tmp);
+#endif
   }
   return 1000;   // 1 sec interval
 }
 
 void UITask::loop() {
+#if defined(NM_EPD_420_BW)
+  int boot_ev = boot_btn.check();
+  int user_ev = user_btn.check();
+  if (boot_ev == BUTTON_EVENT_CLICK || user_ev == BUTTON_EVENT_CLICK) {
+    if (_display->isOn()) {
+      _page = (_page + 1) & 1;
+      _next_refresh = 0;
+    } else {
+      _display->turnOn();
+    }
+    _auto_off = millis() + AUTO_OFF_MILLIS;
+  } else if (boot_ev == BUTTON_EVENT_DOUBLE_CLICK || user_ev == BUTTON_EVENT_DOUBLE_CLICK) {
+    _display->forceFullRefresh();
+    _next_refresh = 0;
+  } else if (user_ev == BUTTON_EVENT_LONG_PRESS) {
+    _display->turnOn();
+    Serial.println("Powering Off");
+    _powering_off_at = millis() + POWEROFF_DELAY;
+  }
+
+  if (_display->isOn()) {
+    if (millis() >= _next_refresh && !_display->isBusy()) {
+      _display->startFrame();
+      long interval = renderCurrScreen();
+      _display->endFrame();
+      _next_refresh = millis() + interval;
+    }
+  #if AUTO_OFF_MILLIS > 0
+    if (millis() > _auto_off) {
+      _display->turnOff();
+    }
+  #endif
+  }
+#else
 #if defined(PIN_USER_BTN) && defined(DISPLAY_CLASS)
   int ev = user_btn.check();
   if (ev == BUTTON_EVENT_CLICK) {
@@ -129,6 +215,7 @@ void UITask::loop() {
 #endif
 
   BaseUITask::loop();
+#endif
 
   if (_powering_off_at > 0) { // power off timer armed
 #if defined(LED_PIN) && defined(LED_STATE_ON)

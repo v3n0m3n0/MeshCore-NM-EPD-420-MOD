@@ -338,6 +338,9 @@ static void loopCore() {
   the_mesh.loop();
   interface_manager.loop();
   sensors.loop();
+#ifdef NM_EPD_420_BW
+  sd_logger.loop(!radio_driver.isInRecvMode());
+#endif
 }
 
 #if defined(DISPLAY_CLASS) && defined(EINK_REFRESH_LOOP)

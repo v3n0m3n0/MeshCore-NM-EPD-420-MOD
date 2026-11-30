@@ -290,6 +290,9 @@ uint8_t MyMesh::getExtraAckTransmitCount() const {
 }
 
 void MyMesh::logRxRaw(float snr, float rssi, const uint8_t raw[], int len) {
+#ifdef NM_EPD_420_BW
+  sd_logger.pushFrame(NMEPD420SDLogger::RfDir::RX_RAW, raw, len, rssi, snr, getRTCClock()->getCurrentTime());
+#endif
   if (_serial->isConnected() && len + 3 <= MAX_FRAME_SIZE) {
     int i = 0;
     out_frame[i++] = PUSH_CODE_LOG_RX_DATA;
@@ -2093,12 +2096,37 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
     return true;
   }
 
+#ifdef NM_EPD_420_BW
+  if (sd_logger.handleCliCommand(command, reply)) {
+    return true;
+  }
+#endif
+
   if (strcmp(command, "reboot") == 0) {
+#ifdef NM_EPD_420_BW
+    if (dirty_contacts_expiry) {
+      saveContacts();
+    }
+#endif
     board.reboot(); // doesn't return
     return true;
   }
 
   if (strcmp(command, "poweroff") == 0 || strcmp(command, "shutdown") == 0) {
+#ifdef NM_EPD_420_BW
+    if (dirty_contacts_expiry) {
+      saveContacts();
+    }
+  #if defined(DISPLAY_CLASS)
+    display.startFrame();
+    display.setTextSize(1);
+    display.setColor(UIColor::warning_txt);
+    display.drawTextCentered(display.width() / 2, display.height() / 2 - 8, "hibernating...");
+    display.setColor(UIColor::secondary_txt);
+    display.drawTextCentered(display.width() / 2, display.height() / 2 + 8, "Press BOOT to wake");
+    display.endFrame();
+  #endif
+#endif
     board.powerOff(); // doesn't return
     return true;
   }

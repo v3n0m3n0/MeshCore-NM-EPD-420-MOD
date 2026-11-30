@@ -2,6 +2,9 @@
 
 #include <helpers/ui/BaseUITask.h>
 #include <helpers/CommonCLI.h>
+#if defined(NM_EPD_420_BW)
+#include <Mesh.h>
+#endif
 
 class UITask : public BaseUITask {
   unsigned long _next_read;
@@ -11,6 +14,10 @@ class UITask : public BaseUITask {
   const char* _role_label;
   unsigned long _powering_off_at = 0;
   unsigned long _started_at = 0;
+#if defined(NM_EPD_420_BW)
+  mesh::Mesh* _mesh = nullptr;
+  uint8_t _page = 0;
+#endif
 
 protected:
   long renderCurrScreen() override;
@@ -18,6 +25,9 @@ protected:
 public:
   UITask(mesh::MainBoard* board, DisplayDriver* display) : BaseUITask(board, display) { _next_read = 0; }
   void begin(NodePrefs* node_prefs, const char* build_date, const char* firmware_version, const char* role_lbl);
+#if defined(NM_EPD_420_BW)
+  void setMesh(mesh::Mesh* mesh) { _mesh = mesh; }
+#endif
 
   void loop() override;
 };

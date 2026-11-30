@@ -12,6 +12,7 @@
 #ifdef DISPLAY_CLASS
 #include <NMEPD420Display.h>
 #include <helpers/ui/MomentaryButton.h>
+#include <UITask.h>
 #endif
 
 extern NMEPD420Board board;
@@ -26,6 +27,7 @@ SPIClass& getSharedHspi();
 extern DISPLAY_CLASS display;
 extern MomentaryButton boot_btn;
 extern MomentaryButton user_btn;
+extern UITask ui_task;
 #endif
 
 #ifndef AUTO_SHUTDOWN_MILLIVOLTS
